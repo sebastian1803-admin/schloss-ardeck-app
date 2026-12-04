@@ -203,6 +203,8 @@ export default function SchlossArdeckApp() {
   const [areaFilter, setAreaFilter] = useState('Alle');
   const [searchQuery, setSearchQuery] = useState('');
   const [showWalkInModal, setShowWalkInModal] = useState(false);
+  const [pendingDeleteReservation, setPendingDeleteReservation] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
 
   useEffect(() => {
     if (!terraceOpen && preferredArea === 'Terrasse') {
@@ -508,19 +510,48 @@ export default function SchlossArdeckApp() {
     }
   };
 
-  // Stornierte Reservierung endgültig aus der Datenbank löschen
-  const handleDeleteReservation = async (id) => {
-    setReservations((prev) => prev.filter((r) => r.id !== id));
+  // Reservierung endgültig aus State und Supabase-Datenbank löschen
+  const executeDeleteReservation = async (resItem) => {
+    if (!resItem || deletingId === resItem.id) return;
+    setDeletingId(resItem.id);
+    setDbError('');
+
+    const previousReservations = reservations;
+    setReservations((prev) => prev.filter((r) => r.id !== resItem.id));
+
     if (isSupabaseConfigured && supabase) {
-      const { error } = await supabase
-        .from('reservations')
-        .delete()
-        .eq('id', id);
+      let query = supabase.from('reservations').delete();
+      if (resItem.id !== undefined && resItem.id !== null) {
+        query = query.eq('id', resItem.id);
+      } else if (resItem.bookingCode) {
+        query = query.eq('booking_code', resItem.bookingCode);
+      }
+
+      const { data, error } = await query.select();
       if (error) {
         console.error('Löschen Fehler:', error);
-        fetchReservations();
+        setReservations(previousReservations);
+        setDbError(
+          'Reservierung konnte in der Datenbank nicht gelöscht werden (prüfen Sie ggf. die DELETE-Berechtigung in Supabase).'
+        );
+      } else if (!data || data.length === 0) {
+        // Falls RLS ein Löschen still blockiert, prüfen wir den aktuellen Stand in der DB
+        const { data: checkRow } = await supabase
+          .from('reservations')
+          .select('id')
+          .eq('id', resItem.id)
+          .maybeSingle();
+        if (checkRow) {
+          setReservations(previousReservations);
+          setDbError(
+            'Hinweis: In Supabase fehlt eventuell noch eine DELETE-Policy für die Tabelle "reservations".'
+          );
+        }
       }
     }
+
+    setDeletingId(null);
+    setPendingDeleteReservation(null);
   };
 
   // PIN Pad Logic
@@ -603,12 +634,22 @@ export default function SchlossArdeckApp() {
       (r) => r.date === adminDate && r.status !== 'cancelled'
     );
     const totalGuests = active.reduce((sum, r) => sum + r.guests, 0);
+    // Noch zu erwartende Gäste = bestätigte Reservierungen, die noch nicht eingetroffen sind
+    const upcomingGuests = active
+      .filter((r) => r.status === 'confirmed')
+      .reduce((sum, r) => sum + r.guests, 0);
+    // Bereits im Restaurant = aktuell platzierte Gäste (Status 'seated')
+    const seatedGuests = active
+      .filter((r) => r.status === 'seated')
+      .reduce((sum, r) => sum + r.guests, 0);
     const availableSeats = activeTables
       .filter((t) => !blockedSetForAdminDate.has(t.number))
       .reduce((sum, t) => sum + t.seats, 0);
     return {
       count: active.length,
       guests: totalGuests,
+      upcomingGuests,
+      seatedGuests,
       availableSeats,
       blockedCount: activeTables.filter((t) => blockedSetForAdminDate.has(t.number)).length,
     };
@@ -1273,14 +1314,31 @@ export default function SchlossArdeckApp() {
           </div>
 
           {/* KPI Cards */}
-          <div className="grid grid-cols-3 gap-3 sm:gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
               <span className="text-xs text-[#646966] font-medium">Reservierungen</span>
               <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">{stats.count}</p>
+              <span className="text-[11px] text-[#646966] block mt-0.5">
+                Gesamt Gäste: {stats.guests}
+              </span>
             </div>
             <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
-              <span className="text-xs text-[#646966] font-medium">Erwartete Gäste</span>
-              <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">{stats.guests}</p>
+              <span className="text-xs text-[#646966] font-medium">Noch erwartete Gäste</span>
+              <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">
+                {stats.upcomingGuests}
+              </p>
+              <span className="text-[11px] text-[#646966] block mt-0.5">
+                Noch nicht eingetroffen
+              </span>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+              <span className="text-xs text-[#646966] font-medium">Bereits im Restaurant</span>
+              <p className="text-2xl sm:text-3xl font-bold text-emerald-700 mt-1">
+                {stats.seatedGuests}
+              </p>
+              <span className="text-[11px] text-[#646966] block mt-0.5">
+                Aktuell an den Tischen
+              </span>
             </div>
             <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
               <span className="text-xs text-[#646966] font-medium">
@@ -1289,6 +1347,9 @@ export default function SchlossArdeckApp() {
               <p className="text-2xl sm:text-3xl font-bold text-[#C5A059] mt-1">
                 {stats.availableSeats} Pl.
               </p>
+              <span className="text-[11px] text-[#646966] block mt-0.5">
+                Sitzplätze gesamt
+              </span>
             </div>
           </div>
 
@@ -1530,9 +1591,10 @@ export default function SchlossArdeckApp() {
                             )}
                             {(isCancelled || isCompleted) && (
                               <button
-                                onClick={() => handleDeleteReservation(res.id)}
+                                type="button"
+                                onClick={() => setPendingDeleteReservation(res)}
                                 title="Endgültig aus Liste löschen"
-                                className={`px-2.5 py-2 rounded-xl bg-white border text-xs font-semibold flex items-center gap-1 ${
+                                className={`px-2.5 py-2 rounded-xl bg-white border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
                                   isCancelled
                                     ? 'border-rose-300 text-rose-700 hover:bg-rose-100'
                                     : 'border-emerald-300 text-emerald-800 hover:bg-emerald-100'
@@ -1552,6 +1614,51 @@ export default function SchlossArdeckApp() {
             </section>
           </div>
         </main>
+      )}
+
+      {/* Sicherheitsabfrage vor dem endgültigen Löschen */}
+      {pendingDeleteReservation && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-[#E2DFD7]">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-serif text-lg font-bold text-[#1E2D24]">
+                  Reservierung wirklich löschen?
+                </h3>
+                <p className="text-sm text-[#646966] mt-1">
+                  Sind Sie sicher, dass Sie die Reservierung von{' '}
+                  <strong className="text-[#1C1E1D]">{pendingDeleteReservation.guestName}</strong>{' '}
+                  ({pendingDeleteReservation.time} Uhr · Code{' '}
+                  <span className="font-mono">{pendingDeleteReservation.bookingCode}</span>) endgültig
+                  löschen möchten? Dieser Vorgang kann nicht rückgängig gemacht werden.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deletingId === pendingDeleteReservation.id}
+                onClick={() => setPendingDeleteReservation(null)}
+                className="px-4 py-2.5 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] border border-[#E2DFD7] text-sm font-semibold text-[#1C1E1D]"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                disabled={deletingId === pendingDeleteReservation.id}
+                onClick={() => executeDeleteReservation(pendingDeleteReservation)}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold flex items-center gap-1.5"
+              >
+                <Trash2 className="w-4 h-4" />
+                {deletingId === pendingDeleteReservation.id ? 'Löscht...' : 'Ja, endgültig löschen'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Walk-In / Phone Reservation Modal */}
