@@ -1346,12 +1346,15 @@ export default function SchlossArdeckApp() {
                 <div className="space-y-3">
                   {dayReservations.map((res) => {
                     const isCancelled = res.status === 'cancelled';
+                    const isCompleted = res.status === 'completed';
                     return (
                       <div
                         key={res.id}
                         className={`p-4 rounded-xl border transition ${
                           isCancelled
                             ? 'bg-rose-50/70 border-rose-300'
+                            : isCompleted
+                            ? 'bg-emerald-50/60 border-emerald-300'
                             : 'bg-[#FAF9F6] border-[#E2DFD7]'
                         }`}
                       >
@@ -1360,14 +1363,22 @@ export default function SchlossArdeckApp() {
                             <div className="flex flex-wrap items-center gap-2">
                               <span
                                 className={`font-bold text-base ${
-                                  isCancelled ? 'text-rose-900 line-through' : 'text-[#1E2D24]'
+                                  isCancelled
+                                    ? 'text-rose-900 line-through'
+                                    : isCompleted
+                                    ? 'text-emerald-950'
+                                    : 'text-[#1E2D24]'
                                 }`}
                               >
                                 {res.time} Uhr
                               </span>
                               <span
                                 className={`px-2 py-0.5 rounded-md bg-white border text-xs font-mono font-semibold ${
-                                  isCancelled ? 'border-rose-200 text-rose-800' : 'border-[#E2DFD7]'
+                                  isCancelled
+                                    ? 'border-rose-200 text-rose-800'
+                                    : isCompleted
+                                    ? 'border-emerald-200 text-emerald-900'
+                                    : 'border-[#E2DFD7]'
                                 }`}
                               >
                                 {res.bookingCode}
@@ -1376,6 +1387,8 @@ export default function SchlossArdeckApp() {
                                 className={`px-2 py-0.5 rounded-md text-xs font-semibold ${
                                   isCancelled
                                     ? 'bg-rose-100/80 text-rose-800 line-through'
+                                    : isCompleted
+                                    ? 'bg-emerald-100/80 text-emerald-900'
                                     : 'bg-[#EFECE4] text-[#1E2D24]'
                                 }`}
                               >
@@ -1387,10 +1400,20 @@ export default function SchlossArdeckApp() {
                                   Storniert
                                 </span>
                               )}
+                              {isCompleted && (
+                                <span className="px-2.5 py-0.5 rounded-md bg-emerald-700 text-white text-xs font-bold uppercase tracking-wide flex items-center gap-1">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Abgeschlossen
+                                </span>
+                              )}
                             </div>
                             <p
                               className={`font-semibold mt-1 ${
-                                isCancelled ? 'text-rose-950 line-through' : 'text-[#1C1E1D]'
+                                isCancelled
+                                  ? 'text-rose-950 line-through'
+                                  : isCompleted
+                                  ? 'text-emerald-950'
+                                  : 'text-[#1C1E1D]'
                               }`}
                             >
                               {res.guestName} · {res.guests} {res.guests === 1 ? 'Person' : 'Personen'}
@@ -1426,7 +1449,7 @@ export default function SchlossArdeckApp() {
                                 Tisch frei geben
                               </button>
                             )}
-                            {!isCancelled && res.status !== 'completed' && (
+                            {!isCancelled && !isCompleted && (
                               <button
                                 onClick={() => handleStatusChange(res.id, 'cancelled')}
                                 title="Stornieren"
@@ -1435,11 +1458,15 @@ export default function SchlossArdeckApp() {
                                 <XCircle className="w-4 h-4" />
                               </button>
                             )}
-                            {isCancelled && (
+                            {(isCancelled || isCompleted) && (
                               <button
                                 onClick={() => handleDeleteReservation(res.id)}
                                 title="Endgültig aus Liste löschen"
-                                className="px-2.5 py-2 rounded-xl bg-white border border-rose-300 text-rose-700 hover:bg-rose-100 text-xs font-semibold flex items-center gap-1"
+                                className={`px-2.5 py-2 rounded-xl bg-white border text-xs font-semibold flex items-center gap-1 ${
+                                  isCancelled
+                                    ? 'border-rose-300 text-rose-700 hover:bg-rose-100'
+                                    : 'border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                                }`}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 Löschen
