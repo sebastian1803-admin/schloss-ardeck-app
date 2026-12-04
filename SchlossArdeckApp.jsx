@@ -105,6 +105,17 @@ function getTimeSlotsForDate(dateStr) {
   return ['17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
 }
 
+// Prüft, ob ein Zeitslot am gewählten Datum bereits in der Vergangenheit liegt (inkl. kleinem Vorlauf von 15 Min.)
+function isSlotInPast(dateStr, timeStr, bufferMinutes = 15) {
+  if (!dateStr || !timeStr) return false;
+  const now = new Date();
+  const todayISO = formatDateISO(now);
+  if (dateStr < todayISO) return true;
+  if (dateStr > todayISO) return false;
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  return timeToMinutes(timeStr) <= nowMinutes + bufferMinutes;
+}
+
 function formatDateISO(date) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -151,8 +162,10 @@ function getNextOpenDate() {
   for (let i = 0; i < 7; i++) {
     const test = new Date(d);
     test.setDate(d.getDate() + i);
-    if (test.getDay() !== 2 && test.getDay() !== 3) {
-      return formatDateISO(test);
+    const iso = formatDateISO(test);
+    const slots = getTimeSlotsForDate(iso);
+    if (slots.some((slot) => !isSlotInPast(iso, slot))) {
+      return iso;
     }
   }
   return formatDateISO(d);
@@ -400,8 +413,12 @@ export default function SchlossArdeckApp() {
     setTogglingTable(null);
   };
 
-  // Update valid time slots when guest date changes
-  const availableSlots = useMemo(() => getTimeSlotsForDate(selectedDate), [selectedDate]);
+  // Update valid time slots when guest date changes (vergangene Uhrzeiten heute ausfiltern)
+  const rawSlotsForDate = useMemo(() => getTimeSlotsForDate(selectedDate), [selectedDate]);
+  const availableSlots = useMemo(
+    () => rawSlotsForDate.filter((slot) => !isSlotInPast(selectedDate, slot)),
+    [rawSlotsForDate, selectedDate]
+  );
   useEffect(() => {
     if (availableSlots.length > 0 && !availableSlots.includes(selectedTime)) {
       setSelectedTime(availableSlots.includes('18:30') ? '18:30' : availableSlots[0]);
@@ -411,6 +428,7 @@ export default function SchlossArdeckApp() {
   // Prüft für eine konkrete Uhrzeit, welche Tische noch frei sind (2,5 Std. Zeitfenster + nicht gesperrt)
   // Gibt Optionen zurück: entweder Einzel-Tisch ([table]) oder bei 8 Personen auch zwei 4er-Tische ([tableA, tableB])
   const getAllocationOptionsForSlot = (dateStr, timeStr, guestCount, areaName) => {
+    if (isSlotInPast(dateStr, timeStr, 0)) return [];
     if (!terraceOpen && areaName === 'Terrasse') return [];
     const activeForDate = reservations.filter(
       (r) => r.date === dateStr && r.status !== 'cancelled' && r.status !== 'completed'
@@ -1164,7 +1182,9 @@ export default function SchlossArdeckApp() {
                   </label>
                   {availableSlots.length === 0 ? (
                     <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
-                      Dienstag und Mittwoch sind unsere Ruhetage. Bitte wählen Sie einen anderen Tag.
+                      {rawSlotsForDate.length === 0
+                        ? 'Dienstag und Mittwoch sind unsere Ruhetage. Bitte wählen Sie einen anderen Tag.'
+                        : 'Für heute sind online keine Uhrzeiten mehr verfügbar (letzte Online-Reservierung bis 20:30 Uhr). Bitte wählen Sie einen anderen Tag oder rufen Sie uns kurz an.'}
                     </div>
                   ) : (
                     <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
@@ -1282,7 +1302,9 @@ export default function SchlossArdeckApp() {
 
                   {availableSlots.length === 0 ? (
                     <div className="p-4 rounded-xl bg-stone-100 text-stone-700 text-sm">
-                      Am gewählten Tag ist Ruhetag (Dienstag & Mittwoch geschlossen).
+                      {rawSlotsForDate.length === 0
+                        ? 'Am gewählten Tag ist Ruhetag (Dienstag & Mittwoch geschlossen).'
+                        : 'Für heute sind keine Online-Zeitfenster mehr buchbar. Bitte wählen Sie einen anderen Tag.'}
                     </div>
                   ) : matchingAllocations.length > 0 ? (
                     <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3">
