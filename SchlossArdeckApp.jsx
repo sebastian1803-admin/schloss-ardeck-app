@@ -21,6 +21,7 @@ import {
   RefreshCw,
   UserCheck,
   Sparkles,
+  ChevronLeft,
   ChevronRight,
   Delete,
   ShieldCheck,
@@ -231,6 +232,7 @@ export default function SchlossArdeckApp() {
   const [pinDigits, setPinDigits] = useState(['', '', '', '']);
   const [pinError, setPinError] = useState(false);
   const pinRefs = [useRef(null), useRef(null), useRef(null), useRef(null)];
+  const dateChipsContainerRef = useRef(null);
 
   // Terrassen-Status (Standard: Winterpause / geschlossen)
   const [terraceOpen, setTerraceOpen] = useState(() => {
@@ -335,14 +337,23 @@ export default function SchlossArdeckApp() {
       d.setDate(today.getDate() + i);
       const iso = formatDateISO(d);
       const dayIdx = d.getDay();
+      const vacationPeriod = getClosedPeriodForDate(iso, closedPeriods);
       chips.push({
         iso,
         label: i === 0 ? 'Heute' : i === 1 ? 'Morgen' : `${weekdays[dayIdx]}, ${d.getDate()}.${d.getMonth() + 1}.`,
         isClosed: dayIdx === 2 || dayIdx === 3,
+        isVacation: Boolean(vacationPeriod),
+        vacationLabel: vacationPeriod?.label || 'Betriebsferien',
       });
     }
     return chips;
-  }, []);
+  }, [closedPeriods]);
+
+  const scrollDateChips = (direction) => {
+    const el = dateChipsContainerRef.current;
+    if (!el) return;
+    el.scrollBy({ left: direction * 260, behavior: 'smooth' });
+  };
 
   // Load reservations & blocked tables from Supabase
   const fetchReservations = async () => {
@@ -1203,28 +1214,72 @@ export default function SchlossArdeckApp() {
 
                 {/* 1. Datum */}
                 <div className="space-y-2.5">
-                  <label className="text-sm font-semibold text-[#1E2D24] flex items-center gap-2">
-                    <Calendar className="w-4 h-4 text-[#C5A059]" />
-                    1. Datum wählen
-                  </label>
-                  <div className="flex gap-2 overflow-x-auto pb-1.5 -mx-1 px-1">
-                    {dateChips.map((chip) => (
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-[#1E2D24] flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-[#C5A059]" />
+                      1. Datum wählen
+                    </label>
+                    <div className="hidden sm:flex items-center gap-1.5">
                       <button
                         type="button"
-                        key={chip.iso}
-                        onClick={() => setSelectedDate(chip.iso)}
-                        className={`px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap border transition shrink-0 ${
-                          selectedDate === chip.iso
-                            ? 'bg-[#1E2D24] text-white border-[#1E2D24] shadow-sm'
-                            : chip.isClosed
-                            ? 'bg-stone-100 text-stone-400 border-stone-200'
-                            : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
-                        }`}
+                        onClick={() => scrollDateChips(-1)}
+                        aria-label="Vorherige Tage anzeigen"
+                        title="Nach links blättern"
+                        className="w-8 h-8 rounded-lg border border-[#E2DFD7] bg-[#FAF9F6] hover:border-[#C5A059] hover:bg-white text-[#1E2D24] flex items-center justify-center transition"
                       >
-                        {chip.label}
-                        {chip.isClosed && <span className="block text-[10px]">Ruhetag</span>}
+                        <ChevronLeft className="w-4 h-4" />
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() => scrollDateChips(1)}
+                        aria-label="Weitere Tage anzeigen"
+                        title="Nach rechts blättern"
+                        className="w-8 h-8 rounded-lg border border-[#E2DFD7] bg-[#FAF9F6] hover:border-[#C5A059] hover:bg-white text-[#1E2D24] flex items-center justify-center transition"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    ref={dateChipsContainerRef}
+                    onWheel={(e) => {
+                      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && dateChipsContainerRef.current) {
+                        e.preventDefault();
+                        dateChipsContainerRef.current.scrollLeft += e.deltaY;
+                      }
+                    }}
+                    className="flex gap-2 overflow-x-auto pb-1.5 -mx-1 px-1 scroll-smooth"
+                  >
+                    {dateChips.map((chip) => {
+                      const isUnavailableDay = chip.isClosed || chip.isVacation;
+                      return (
+                        <button
+                          type="button"
+                          key={chip.iso}
+                          onClick={() => setSelectedDate(chip.iso)}
+                          className={`px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap border transition shrink-0 ${
+                            selectedDate === chip.iso
+                              ? chip.isVacation
+                                ? 'bg-amber-800 text-white border-amber-800 shadow-sm'
+                                : 'bg-[#1E2D24] text-white border-[#1E2D24] shadow-sm'
+                              : chip.isVacation
+                              ? 'bg-amber-50/90 text-amber-900/75 border-amber-200'
+                              : isUnavailableDay
+                              ? 'bg-stone-100 text-stone-400 border-stone-200'
+                              : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+                          }`}
+                        >
+                          {chip.label}
+                          {chip.isVacation ? (
+                            <span className="block text-[10px] font-semibold">
+                              {chip.vacationLabel}
+                            </span>
+                          ) : (
+                            chip.isClosed && <span className="block text-[10px]">Ruhetag</span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <input
