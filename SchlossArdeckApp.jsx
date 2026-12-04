@@ -38,9 +38,11 @@ const DASHBOARD_PIN = '2001';
 // Standard-Einstellung für die Terrasse (false = Winterpause / geschlossen, true = geöffnet)
 const DEFAULT_TERRACE_OPEN = false;
 
-// Verweildauer pro Reservierung in Minuten (150 Min. = 2,5 Stunden)
-// Beispiel: Buchung um 18:00 Uhr blockiert den Tisch bis 20:30 Uhr.
-const RESERVATION_DURATION_MINUTES = 150;
+// Belegungslogik:
+// - Mo, Do, Fr, Sa: Eine aktive Reservierung blockiert den Tisch für den gesamten Abend
+//   (bis sie storniert oder über „Tisch frei geben“ abgeschlossen wird).
+// - Sonntag: Getrennte Schichten für Mittag (11:30–14:00) und Abend (17:00–22:00) –
+//   eine Mittagsreservierung blockiert nicht den Abend und umgekehrt.
 
 // Eure 18 Tische im Gastraum (13x 4er, 4x 6er, 1x 8er) + Terrassentische für den Sommer
 const TABLES = [
@@ -73,13 +75,21 @@ function timeToMinutes(timeStr) {
   return h * 60 + (m || 0);
 }
 
-// Prüft, ob sich zwei Reservierungen zeitlich überschneiden (bei 2,5 Std. Verweildauer)
-function doTimesOverlap(timeA, timeB, duration = RESERVATION_DURATION_MINUTES) {
-  const startA = timeToMinutes(timeA);
-  const endA = startA + duration;
-  const startB = timeToMinutes(timeB);
-  const endB = startB + duration;
-  return startA < endB && startB < endA;
+// Prüft, ob eine bestehende Reservierung denselben Buchungszeitraum blockiert:
+// - Sonntags: Mittag (< 15:30 Uhr) und Abend (>= 15:30 Uhr) sind getrennte Schichten.
+// - Alle anderen Öffnungstage (Mo, Do, Fr, Sa): Ein gebuchter Tisch ist für den ganzen Tag
+//   blockiert, solange die Reservierung aktiv ist (nicht storniert / nicht manuell freigegeben).
+function doTimesOverlap(timeA, timeB, dateStr) {
+  if (dateStr) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const day = new Date(y, m - 1, d).getDay();
+    if (day === 0) {
+      const isLunchA = timeToMinutes(timeA) < 15 * 60 + 30;
+      const isLunchB = timeToMinutes(timeB) < 15 * 60 + 30;
+      return isLunchA === isLunchB;
+    }
+  }
+  return true;
 }
 
 // Echte Öffnungszeiten Restaurant Schloss Ardeck:
@@ -414,7 +424,7 @@ export default function SchlossArdeckApp() {
       if (t.area !== areaName) return false;
       if (blockedForDate.has(t.number)) return false;
       const isOccupiedAtTime = activeForDate.some(
-        (r) => r.tableNumber === t.number && doTimesOverlap(r.time, timeStr)
+        (r) => r.tableNumber === t.number && doTimesOverlap(r.time, timeStr, dateStr)
       );
       return !isOccupiedAtTime;
     }).sort((a, b) => a.seats - b.seats || a.number - b.number);
