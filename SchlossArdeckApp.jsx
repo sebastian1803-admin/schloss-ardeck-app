@@ -27,6 +27,7 @@ import {
   Database,
   Snowflake,
   Ban,
+  Trash2,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -452,6 +453,21 @@ export default function SchlossArdeckApp() {
         .eq('id', id);
       if (error) {
         console.error('Status Update Fehler:', error);
+        fetchReservations();
+      }
+    }
+  };
+
+  // Stornierte Reservierung endgültig aus der Datenbank löschen
+  const handleDeleteReservation = async (id) => {
+    setReservations((prev) => prev.filter((r) => r.id !== id));
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('reservations')
+        .delete()
+        .eq('id', id);
+      if (error) {
+        console.error('Löschen Fehler:', error);
         fetchReservations();
       }
     }
@@ -1328,75 +1344,112 @@ export default function SchlossArdeckApp() {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {dayReservations.map((res) => (
-                    <div
-                      key={res.id}
-                      className={`p-4 rounded-xl border transition ${
-                        res.status === 'cancelled'
-                          ? 'bg-stone-50 border-stone-200 opacity-60'
-                          : 'bg-[#FAF9F6] border-[#E2DFD7]'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-[#1E2D24] text-base">
-                              {res.time} Uhr
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-white border border-[#E2DFD7] text-xs font-mono font-semibold">
-                              {res.bookingCode}
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-[#EFECE4] text-[#1E2D24] text-xs font-semibold">
-                              Tisch {res.tableNumber} ({res.area})
-                            </span>
-                          </div>
-                          <p className="font-semibold text-[#1C1E1D] mt-1">
-                            {res.guestName} · {res.guests} {res.guests === 1 ? 'Person' : 'Personen'}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-3 text-xs text-[#646966] mt-1">
-                            <a href={`tel:${res.guestPhone}`} className="flex items-center gap-1 hover:text-[#1E2D24] font-medium">
-                              <Phone className="w-3.5 h-3.5 text-[#C5A059]" />
-                              {res.guestPhone}
-                            </a>
-                            {res.notes && (
-                              <span className="italic text-amber-900 bg-amber-50 px-2 py-0.5 rounded">
-                                „{res.notes}“
+                  {dayReservations.map((res) => {
+                    const isCancelled = res.status === 'cancelled';
+                    return (
+                      <div
+                        key={res.id}
+                        className={`p-4 rounded-xl border transition ${
+                          isCancelled
+                            ? 'bg-rose-50/70 border-rose-300'
+                            : 'bg-[#FAF9F6] border-[#E2DFD7]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`font-bold text-base ${
+                                  isCancelled ? 'text-rose-900 line-through' : 'text-[#1E2D24]'
+                                }`}
+                              >
+                                {res.time} Uhr
                               </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md bg-white border text-xs font-mono font-semibold ${
+                                  isCancelled ? 'border-rose-200 text-rose-800' : 'border-[#E2DFD7]'
+                                }`}
+                              >
+                                {res.bookingCode}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-xs font-semibold ${
+                                  isCancelled
+                                    ? 'bg-rose-100/80 text-rose-800 line-through'
+                                    : 'bg-[#EFECE4] text-[#1E2D24]'
+                                }`}
+                              >
+                                Tisch {res.tableNumber} ({res.area})
+                              </span>
+                              {isCancelled && (
+                                <span className="px-2.5 py-0.5 rounded-md bg-rose-600 text-white text-xs font-bold uppercase tracking-wide flex items-center gap-1">
+                                  <Ban className="w-3 h-3" />
+                                  Storniert
+                                </span>
+                              )}
+                            </div>
+                            <p
+                              className={`font-semibold mt-1 ${
+                                isCancelled ? 'text-rose-950 line-through' : 'text-[#1C1E1D]'
+                              }`}
+                            >
+                              {res.guestName} · {res.guests} {res.guests === 1 ? 'Person' : 'Personen'}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-3 text-xs text-[#646966] mt-1">
+                              <a href={`tel:${res.guestPhone}`} className="flex items-center gap-1 hover:text-[#1E2D24] font-medium">
+                                <Phone className="w-3.5 h-3.5 text-[#C5A059]" />
+                                {res.guestPhone}
+                              </a>
+                              {res.notes && (
+                                <span className="italic text-amber-900 bg-amber-50 px-2 py-0.5 rounded">
+                                  „{res.notes}“
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {res.status === 'confirmed' && (
+                              <button
+                                onClick={() => handleStatusChange(res.id, 'seated')}
+                                className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1"
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                                Eingetroffen
+                              </button>
+                            )}
+                            {res.status === 'seated' && (
+                              <button
+                                onClick={() => handleStatusChange(res.id, 'completed')}
+                                className="px-3 py-2 rounded-xl bg-[#1E2D24] text-white text-xs font-semibold"
+                              >
+                                Tisch frei geben
+                              </button>
+                            )}
+                            {!isCancelled && res.status !== 'completed' && (
+                              <button
+                                onClick={() => handleStatusChange(res.id, 'cancelled')}
+                                title="Stornieren"
+                                className="p-2 rounded-xl bg-white border border-[#E2DFD7] text-rose-700 hover:bg-rose-50"
+                              >
+                                <XCircle className="w-4 h-4" />
+                              </button>
+                            )}
+                            {isCancelled && (
+                              <button
+                                onClick={() => handleDeleteReservation(res.id)}
+                                title="Endgültig aus Liste löschen"
+                                className="px-2.5 py-2 rounded-xl bg-white border border-rose-300 text-rose-700 hover:bg-rose-100 text-xs font-semibold flex items-center gap-1"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Löschen
+                              </button>
                             )}
                           </div>
                         </div>
-
-                        <div className="flex items-center gap-1.5">
-                          {res.status === 'confirmed' && (
-                            <button
-                              onClick={() => handleStatusChange(res.id, 'seated')}
-                              className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1"
-                            >
-                              <UserCheck className="w-3.5 h-3.5" />
-                              Eingetroffen
-                            </button>
-                          )}
-                          {res.status === 'seated' && (
-                            <button
-                              onClick={() => handleStatusChange(res.id, 'completed')}
-                              className="px-3 py-2 rounded-xl bg-[#1E2D24] text-white text-xs font-semibold"
-                            >
-                              Tisch frei geben
-                            </button>
-                          )}
-                          {res.status !== 'cancelled' && res.status !== 'completed' && (
-                            <button
-                              onClick={() => handleStatusChange(res.id, 'cancelled')}
-                              title="Stornieren"
-                              className="p-2 rounded-xl bg-white border border-[#E2DFD7] text-rose-700 hover:bg-rose-50"
-                            >
-                              <XCircle className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>
