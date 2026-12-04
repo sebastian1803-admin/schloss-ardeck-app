@@ -197,6 +197,34 @@ function mapFromDb(row) {
   };
 }
 
+function formatDateGerman(dateStr) {
+  if (!dateStr) return '';
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  return `${parts[2]}.${parts[1]}.${parts[0]}`;
+}
+
+function getClosedPeriodForDate(dateStr, periods) {
+  if (!dateStr || !Array.isArray(periods)) return null;
+  return (
+    periods.find(
+      (p) => p.startDate && p.endDate && dateStr >= p.startDate && dateStr <= p.endDate
+    ) || null
+  );
+}
+
+function getBannerClosedPeriod(selectedDate, periods, todayISO) {
+  if (!Array.isArray(periods) || periods.length === 0) return null;
+  const activeForSelected = getClosedPeriodForDate(selectedDate, periods);
+  if (activeForSelected) return activeForSelected;
+  const activeToday = getClosedPeriodForDate(todayISO, periods);
+  if (activeToday) return activeToday;
+  const upcoming = [...periods]
+    .filter((p) => p.endDate && p.endDate >= todayISO)
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+  return upcoming[0] || null;
+}
+
 export default function SchlossArdeckApp() {
   const [activeTab, setActiveTab] = useState('guest'); // 'guest' | 'admin'
   const [isUnlocked, setIsUnlocked] = useState(false);
@@ -230,6 +258,21 @@ export default function SchlossArdeckApp() {
   };
 
   const [reservations, setReservations] = useState([]);
+  // Betriebsferien / Sperrzeiträume: Liste aus { id, startDate: 'YYYY-MM-DD', endDate: 'YYYY-MM-DD', label }
+  const [closedPeriods, setClosedPeriods] = useState(() => {
+    try {
+      const saved = localStorage.getItem('sa_closed_periods');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showVacationModal, setShowVacationModal] = useState(false);
+  const [vacationStart, setVacationStart] = useState(() => getNextOpenDate());
+  const [vacationEnd, setVacationEnd] = useState(() => addDaysISO(getNextOpenDate(), 6));
+  const [vacationLabel, setVacationLabel] = useState('Betriebsferien');
+  const [savingVacation, setSavingVacation] = useState(false);
+
   // Manuell gesperrte Tische: Liste aus { date: 'YYYY-MM-DD', tableNumber: 1..21 }
   const [blockedTables, setBlockedTables] = useState(() => {
     try {
@@ -309,13 +352,14 @@ export default function SchlossArdeckApp() {
     }
     setLoading(true);
     setDbError('');
-    const [resResponse, blockResponse] = await Promise.all([
+    const [resResponse, blockResponse, vacationResponse] = await Promise.all([
       supabase
         .from('reservations')
         .select('*')
         .order('reservation_date', { ascending: true })
         .order('reservation_time', { ascending: true }),
       supabase.from('blocked_tables').select('*'),
+      supabase.from('closed_periods').select('*').order('start_date', { ascending: true }),
     ]);
 
     if (resResponse.error) {
@@ -333,6 +377,21 @@ export default function SchlossArdeckApp() {
       setBlockedTables(mappedBlocks);
       try {
         localStorage.setItem('sa_blocked_tables', JSON.stringify(mappedBlocks));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    if (!vacationResponse.error && vacationResponse.data) {
+      const mappedPeriods = vacationResponse.data.map((p) => ({
+        id: p.id,
+        startDate: p.start_date,
+        endDate: p.end_date,
+        label: p.label || 'Betriebsferien',
+      }));
+      setClosedPeriods(mappedPeriods);
+      try {
+        localStorage.setItem('sa_closed_periods', JSON.stringify(mappedPeriods));
       } catch {
         // ignore storage errors
       }
@@ -357,6 +416,13 @@ export default function SchlossArdeckApp() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'blocked_tables' },
+        () => {
+          fetchReservations();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'closed_periods' },
         () => {
           fetchReservations();
         }
@@ -413,6 +479,72 @@ export default function SchlossArdeckApp() {
     setTogglingTable(null);
   };
 
+  const handleAddClosedPeriod = async (e) => {
+    e.preventDefault();
+    if (!vacationStart || !vacationEnd) return;
+    const start = vacationStart <= vacationEnd ? vacationStart : vacationEnd;
+    const end = vacationStart <= vacationEnd ? vacationEnd : vacationStart;
+    const cleanLabel = (vacationLabel || 'Betriebsferien').trim() || 'Betriebsferien';
+
+    setSavingVacation(true);
+    const tempId = crypto.randomUUID();
+    const newPeriod = { id: tempId, startDate: start, endDate: end, label: cleanLabel };
+    const updatedList = [...closedPeriods, newPeriod].sort((a, b) =>
+      a.startDate.localeCompare(b.startDate)
+    );
+    setClosedPeriods(updatedList);
+    try {
+      localStorage.setItem('sa_closed_periods', JSON.stringify(updatedList));
+    } catch {
+      // ignore
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase
+        .from('closed_periods')
+        .insert([{ start_date: start, end_date: end, label: cleanLabel }])
+        .select()
+        .single();
+      if (!error && data) {
+        setClosedPeriods((prev) =>
+          prev
+            .map((p) =>
+              p.id === tempId
+                ? { id: data.id, startDate: data.start_date, endDate: data.end_date, label: data.label || cleanLabel }
+                : p
+            )
+            .sort((a, b) => a.startDate.localeCompare(b.startDate))
+        );
+      }
+    }
+
+    setSavingVacation(false);
+  };
+
+  const handleRemoveClosedPeriod = async (period) => {
+    const filtered = closedPeriods.filter((p) => p.id !== period.id);
+    setClosedPeriods(filtered);
+    try {
+      localStorage.setItem('sa_closed_periods', JSON.stringify(filtered));
+    } catch {
+      // ignore
+    }
+
+    if (isSupabaseConfigured && supabase && period.id) {
+      await supabase.from('closed_periods').delete().eq('id', period.id);
+    }
+  };
+
+  const todayISO = formatDateISO(new Date());
+  const selectedDateClosedPeriod = useMemo(
+    () => getClosedPeriodForDate(selectedDate, closedPeriods),
+    [selectedDate, closedPeriods]
+  );
+  const bannerClosedPeriod = useMemo(
+    () => getBannerClosedPeriod(selectedDate, closedPeriods, todayISO),
+    [selectedDate, closedPeriods, todayISO]
+  );
+
   // Update valid time slots when guest date changes (vergangene Uhrzeiten heute ausfiltern)
   const rawSlotsForDate = useMemo(() => getTimeSlotsForDate(selectedDate), [selectedDate]);
   const availableSlots = useMemo(
@@ -428,6 +560,7 @@ export default function SchlossArdeckApp() {
   // Prüft für eine konkrete Uhrzeit, welche Tische noch frei sind (2,5 Std. Zeitfenster + nicht gesperrt)
   // Gibt Optionen zurück: entweder Einzel-Tisch ([table]) oder bei 8 Personen auch zwei 4er-Tische ([tableA, tableB])
   const getAllocationOptionsForSlot = (dateStr, timeStr, guestCount, areaName) => {
+    if (getClosedPeriodForDate(dateStr, closedPeriods)) return [];
     if (isSlotInPast(dateStr, timeStr, 0)) return [];
     if (!terraceOpen && areaName === 'Terrasse') return [];
     const activeForDate = reservations.filter(
@@ -494,6 +627,12 @@ export default function SchlossArdeckApp() {
   const handleCreateReservation = async (e) => {
     e.preventDefault();
     if (!guestName.trim() || !guestPhone.trim() || !privacyAccepted) return;
+    if (getClosedPeriodForDate(selectedDate, closedPeriods)) {
+      setDbError(
+        `In diesem Zeitraum (${formatDateGerman(selectedDateClosedPeriod?.startDate)} bis ${formatDateGerman(selectedDateClosedPeriod?.endDate)}) haben wir Betriebsferien.`
+      );
+      return;
+    }
     if (selectedDate > maxBookingDateISO) {
       setDbError('Online-Reservierungen sind maximal 14 Tage im Voraus möglich.');
       return;
@@ -953,7 +1092,24 @@ export default function SchlossArdeckApp() {
       {/* VIEW 1: GUEST RESERVATION                                             */}
       {/* ===================================================================== */}
       {activeTab === 'guest' && (
-        <main className="max-w-6xl mx-auto px-4 py-6 sm:py-8">
+        <main className="max-w-6xl mx-auto px-4 py-6 sm:py-8 space-y-5">
+          {bannerClosedPeriod && (
+            <div className="bg-amber-50 border-2 border-amber-300 text-amber-950 rounded-2xl p-4 sm:p-5 shadow-sm flex items-start gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-amber-200/80 text-amber-900 flex items-center justify-center shrink-0 mt-0.5">
+                <Calendar className="w-5 h-5" />
+              </div>
+              <div className="text-sm">
+                <p className="font-serif text-base sm:text-lg font-bold text-[#1E2D24]">
+                  {bannerClosedPeriod.label || 'Betriebsferien'}: vom{' '}
+                  {formatDateGerman(bannerClosedPeriod.startDate)} bis{' '}
+                  {formatDateGerman(bannerClosedPeriod.endDate)}
+                </p>
+                <p className="text-amber-900 mt-0.5">
+                  In diesem Zeitraum bleibt unser Restaurant geschlossen und es sind keine Online-Reservierungen möglich. Wir freuen uns ab dem Tag danach wieder auf Ihren Besuch!
+                </p>
+              </div>
+            </div>
+          )}
           {confirmedBooking ? (
             <div className="max-w-lg mx-auto bg-white rounded-2xl shadow-lg border border-[#E2DFD7] overflow-hidden">
               <div className="bg-[#1E2D24] text-white p-6 text-center border-b-2 border-[#C5A059]">
@@ -1180,7 +1336,13 @@ export default function SchlossArdeckApp() {
                     <Clock className="w-4 h-4 text-[#C5A059]" />
                     4. Uhrzeit wählen
                   </label>
-                  {availableSlots.length === 0 ? (
+                  {selectedDateClosedPeriod ? (
+                    <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm">
+                      <strong>{selectedDateClosedPeriod.label || 'Betriebsferien'}:</strong> Vom{' '}
+                      <strong>{formatDateGerman(selectedDateClosedPeriod.startDate)}</strong> bis{' '}
+                      <strong>{formatDateGerman(selectedDateClosedPeriod.endDate)}</strong> haben wir geschlossen. Bitte wählen Sie ein Datum außerhalb der Betriebsferien.
+                    </div>
+                  ) : availableSlots.length === 0 ? (
                     <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
                       {rawSlotsForDate.length === 0
                         ? 'Dienstag und Mittwoch sind unsere Ruhetage. Bitte wählen Sie einen anderen Tag.'
@@ -1278,11 +1440,18 @@ export default function SchlossArdeckApp() {
 
                 <button
                   type="submit"
-                  disabled={submitting || availableSlots.length === 0 || matchingAllocations.length === 0}
+                  disabled={
+                    submitting ||
+                    Boolean(selectedDateClosedPeriod) ||
+                    availableSlots.length === 0 ||
+                    matchingAllocations.length === 0
+                  }
                   className="w-full py-4 rounded-xl bg-[#1E2D24] text-white font-semibold text-base hover:bg-[#293D31] disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center justify-center gap-2 shadow-sm"
                 >
                   {submitting
                     ? 'Reservierung wird gespeichert...'
+                    : selectedDateClosedPeriod
+                    ? `Betriebsferien (${formatDateGerman(selectedDateClosedPeriod.startDate)} – ${formatDateGerman(selectedDateClosedPeriod.endDate)})`
                     : matchingAllocations.length === 0 && availableSlots.length > 0
                     ? 'Zu dieser Uhrzeit leider ausgebucht'
                     : 'Verbindlich Tisch reservieren'}
@@ -1547,7 +1716,19 @@ export default function SchlossArdeckApp() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setVacationStart(adminDate);
+                  setVacationEnd(addDaysISO(adminDate, 6));
+                  setShowVacationModal(true);
+                }}
+                className="px-3.5 py-2.5 rounded-xl bg-amber-50 text-amber-950 border border-amber-300 text-sm font-semibold hover:bg-amber-100 flex items-center gap-1.5 transition"
+              >
+                <Calendar className="w-4 h-4 text-amber-700" />
+                Betriebsferien {closedPeriods.length > 0 ? `(${closedPeriods.length})` : ''}
+              </button>
               <button
                 onClick={() => setShowWalkInModal(true)}
                 className="px-4 py-2.5 rounded-xl bg-[#1E2D24] text-white text-sm font-semibold hover:bg-[#293D31] flex items-center gap-1.5 transition"
@@ -2100,6 +2281,114 @@ export default function SchlossArdeckApp() {
                 <Trash2 className="w-4 h-4" />
                 {deletingId === pendingDeleteReservation.id ? 'Löscht...' : 'Ja, endgültig löschen'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Betriebsferien / Sperrzeitraum Modal */}
+      {showVacationModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-5 shadow-xl border border-[#E2DFD7]">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-serif text-xl font-bold text-[#1E2D24]">
+                  Betriebsferien sperren
+                </h3>
+                <p className="text-xs text-[#646966] mt-0.5">
+                  Für den gewählten Zeitraum werden Online-Reservierungen gesperrt und Gästen auf der Startseite angezeigt.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVacationModal(false)}
+                className="text-[#646966] hover:text-black"
+              >
+                <XCircle className="w-6 h-6" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddClosedPeriod} className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-[#646966] block mb-1">
+                    Von (erster Ferientag)
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={vacationStart}
+                    onChange={(e) => setVacationStart(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-[#646966] block mb-1">
+                    Bis (letzter Ferientag)
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={vacationEnd}
+                    onChange={(e) => setVacationEnd(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-[#646966] block mb-1">
+                  Bezeichnung / Hinweis
+                </label>
+                <input
+                  type="text"
+                  value={vacationLabel}
+                  onChange={(e) => setVacationLabel(e.target.value)}
+                  placeholder="z. B. Betriebsferien"
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingVacation}
+                className="w-full py-2.5 rounded-xl bg-[#1E2D24] text-white font-semibold hover:bg-[#293D31] transition"
+              >
+                {savingVacation ? 'Wird gespeichert...' : 'Zeitraum als Betriebsferien sperren'}
+              </button>
+            </form>
+
+            <div className="border-t border-[#EAE7DF] pt-4 space-y-2.5">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-[#646966]">
+                Eingetragene Betriebsferien ({closedPeriods.length})
+              </h4>
+              {closedPeriods.length === 0 ? (
+                <p className="text-xs text-[#646966]">Aktuell sind keine Betriebsferien hinterlegt.</p>
+              ) : (
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {closedPeriods.map((period) => (
+                    <div
+                      key={period.id}
+                      className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E2DFD7] flex items-center justify-between gap-2"
+                    >
+                      <div className="text-sm">
+                        <strong className="text-[#1E2D24]">{period.label || 'Betriebsferien'}</strong>
+                        <p className="text-xs text-[#646966]">
+                          {formatDateGerman(period.startDate)} – {formatDateGerman(period.endDate)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveClosedPeriod(period)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Entfernen
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
