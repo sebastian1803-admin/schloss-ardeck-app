@@ -429,22 +429,32 @@ export default function SchlossArdeckApp() {
       return !isOccupiedAtTime;
     }).sort((a, b) => a.seats - b.seats || a.number - b.number);
 
-    // 1. Passende Einzeltische (kleinster passender Tisch zuerst)
-    const singleOptions = allFreeInArea
-      .filter((t) => t.seats >= guestCount)
+    const count = Number(guestCount);
+
+    // 1. Bevorzugter passender Einzeltisch (1-4 -> 4er, 5-6 -> 6er, 7-8 -> 8er)
+    const preferredSingle = allFreeInArea
+      .filter((t) => t.seats >= count)
       .map((t) => [t]);
 
-    // 2. Sonderregel für 8 Personen: Falls kein 8er-Tisch frei ist (oder zusätzlich), zwei 4er-Tische kombinieren
-    if (Number(guestCount) === 8) {
+    // 2. Kombi-Regel für 5, 6, 7 und 8 Personen:
+    // Wenn kein passender 6er- (bei 5-6 Pers.) bzw. 8er-Tisch (bei 7-8 Pers.) frei ist,
+    // werden automatisch zwei freie 4er-Tische kombiniert.
+    const pairOptions = [];
+    if (count >= 5 && count <= 8) {
       const freeFourTops = allFreeInArea.filter((t) => t.seats === 4);
-      const pairOptions = [];
       for (let i = 0; i + 1 < freeFourTops.length; i += 2) {
         pairOptions.push([freeFourTops[i], freeFourTops[i + 1]]);
       }
-      return [...singleOptions, ...pairOptions];
     }
 
-    return singleOptions;
+    // Bei 5-6 Personen: zuerst 6er-Tische, danach Kombi aus zwei 4er-Tischen, erst zuletzt 8er-Tisch
+    if (count === 5 || count === 6) {
+      const sixTops = preferredSingle.filter((opt) => opt[0].seats === 6);
+      const eightTops = preferredSingle.filter((opt) => opt[0].seats === 8);
+      return [...sixTops, ...pairOptions, ...eightTops];
+    }
+
+    return [...preferredSingle, ...pairOptions];
   };
 
   // Verfügbare Tisch-Optionen für die aktuell gewählte Uhrzeit
