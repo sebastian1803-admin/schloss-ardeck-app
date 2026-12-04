@@ -678,7 +678,7 @@ export default function SchlossArdeckApp() {
         guest_phone: guestPhone.trim(),
         guest_email: guestEmail.trim() || null,
         notes: combinedNote,
-        status: 'confirmed',
+        status: 'pending',
       };
     });
 
@@ -706,6 +706,7 @@ export default function SchlossArdeckApp() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          type: 'pending',
           bookingCode: bookingPayload.bookingCode,
           date: bookingPayload.date,
           time: bookingPayload.time,
@@ -738,8 +739,9 @@ export default function SchlossArdeckApp() {
     setSubmitting(false);
   };
 
-  // Update status in Supabase
+  // Update status in Supabase (and send final confirmation email on 'confirmed')
   const handleStatusChange = async (id, newStatus) => {
+    const targetRes = reservations.find((r) => r.id === id);
     setReservations((prev) =>
       prev.map((r) => (r.id === id ? { ...r, status: newStatus } : r))
     );
@@ -751,7 +753,28 @@ export default function SchlossArdeckApp() {
       if (error) {
         console.error('Status Update Fehler:', error);
         fetchReservations();
+        return;
       }
+    }
+
+    if (newStatus === 'confirmed' && targetRes && targetRes.guestEmail) {
+      fetch('/api/notify-reservation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'confirmed',
+          bookingCode: targetRes.bookingCode,
+          date: targetRes.date,
+          time: targetRes.time,
+          guests: targetRes.guests,
+          area: targetRes.area,
+          tableDisplay: `Tisch ${targetRes.tableNumber}`,
+          guestName: targetRes.guestName,
+          guestPhone: targetRes.guestPhone,
+          guestEmail: targetRes.guestEmail,
+          notes: targetRes.notes,
+        }),
+      }).catch((err) => console.error('Bestätigungs-E-Mail fehlgeschlagen:', err));
     }
   };
 
@@ -879,9 +902,9 @@ export default function SchlossArdeckApp() {
       (r) => r.date === adminDate && r.status !== 'cancelled'
     );
     const totalGuests = active.reduce((sum, r) => sum + r.guests, 0);
-    // Noch zu erwartende Gäste = bestätigte Reservierungen, die noch nicht eingetroffen sind
+    // Noch zu erwartende Gäste = offene (pending) & bestätigte Reservierungen, die noch nicht eingetroffen sind
     const upcomingGuests = active
-      .filter((r) => r.status === 'confirmed')
+      .filter((r) => r.status === 'pending' || r.status === 'confirmed')
       .reduce((sum, r) => sum + r.guests, 0);
     // Bereits im Restaurant = aktuell platzierte Gäste (Status 'seated')
     const seatedGuests = active
@@ -1147,9 +1170,9 @@ export default function SchlossArdeckApp() {
                 <div className="w-14 h-14 rounded-full bg-[#C5A059]/20 border border-[#C5A059] flex items-center justify-center mx-auto mb-3">
                   <CheckCircle2 className="w-8 h-8 text-[#C5A059]" />
                 </div>
-                <h2 className="font-serif text-2xl font-bold">Tisch erfolgreich reserviert!</h2>
+                <h2 className="font-serif text-2xl font-bold">Anfrage erfolgreich gesendet!</h2>
                 <p className="text-sm text-[#D6D3C9] mt-1">
-                  Wir freuen uns auf Ihren Besuch, {confirmedBooking.guestName}.
+                  Vielen Dank, {confirmedBooking.guestName}. Ihre Reservierung ist zunächst offen (Pending) und wird von uns bestätigt.
                 </p>
               </div>
 
@@ -2234,6 +2257,11 @@ export default function SchlossArdeckApp() {
                               >
                                 Tisch {res.tableNumber} ({res.area})
                               </span>
+                              {res.status === 'pending' && (
+                                <span className="px-2.5 py-0.5 rounded-md bg-amber-500 text-[#1E2D24] text-xs font-bold uppercase tracking-wide">
+                                  Pending · Offen
+                                </span>
+                              )}
                               {isCancelled && (
                                 <span className="px-2.5 py-0.5 rounded-md bg-rose-600 text-white text-xs font-bold uppercase tracking-wide flex items-center gap-1">
                                   <Ban className="w-3 h-3" />
@@ -2272,6 +2300,15 @@ export default function SchlossArdeckApp() {
                           </div>
 
                           <div className="flex items-center gap-1.5">
+                            {res.status === 'pending' && (
+                              <button
+                                onClick={() => handleStatusChange(res.id, 'confirmed')}
+                                className="px-3 py-2 rounded-xl bg-[#C5A059] text-[#1E2D24] text-xs font-bold hover:bg-[#b58f48] flex items-center gap-1"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Bestätigen
+                              </button>
+                            )}
                             {res.status === 'confirmed' && (
                               <button
                                 onClick={() => handleStatusChange(res.id, 'seated')}
