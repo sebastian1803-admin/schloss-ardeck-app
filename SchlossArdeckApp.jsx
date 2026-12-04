@@ -25,10 +25,14 @@ import {
   Delete,
   ShieldCheck,
   Database,
+  Snowflake,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
 const DASHBOARD_PIN = '2001';
+
+// Standard-Einstellung für die Terrasse (false = Winterpause / geschlossen, true = geöffnet)
+const DEFAULT_TERRACE_OPEN = false;
 
 const TABLES = [
   { id: 1, number: 1, name: 'Tisch 1 · Fenster', area: 'Gastraum', seats: 2 },
@@ -107,6 +111,31 @@ export default function SchlossArdeckApp() {
   const [pinError, setPinError] = useState(false);
   const pinRefs = [useRef(null), useRef(null), useRef(null), useRef(null)];
 
+  // Terrassen-Status (in localStorage speicherbar, Standard: Winterpause / geschlossen)
+  const [terraceOpen, setTerraceOpen] = useState(() => {
+    try {
+      const saved = localStorage.getItem('sa_terrace_open');
+      return saved !== null ? saved === 'true' : DEFAULT_TERRACE_OPEN;
+    } catch {
+      return DEFAULT_TERRACE_OPEN;
+    }
+  });
+
+  const toggleTerrace = () => {
+    setTerraceOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('sa_terrace_open', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      if (!next && preferredArea === 'Terrasse') {
+        setPreferredArea('Gastraum');
+      }
+      return next;
+    });
+  };
+
   const [reservations, setReservations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState('');
@@ -130,6 +159,13 @@ export default function SchlossArdeckApp() {
   const [areaFilter, setAreaFilter] = useState('Alle');
   const [searchQuery, setSearchQuery] = useState('');
   const [showWalkInModal, setShowWalkInModal] = useState(false);
+
+  // Sicherstellen, dass bei geschlossener Terrasse immer Gastraum gewählt ist
+  useEffect(() => {
+    if (!terraceOpen && preferredArea === 'Terrasse') {
+      setPreferredArea('Gastraum');
+    }
+  }, [terraceOpen, preferredArea]);
 
   // Quick date chips (next 10 days)
   const dateChips = useMemo(() => {
@@ -177,7 +213,6 @@ export default function SchlossArdeckApp() {
     fetchReservations();
     if (!isSupabaseConfigured || !supabase) return;
 
-    // Live-Updates (Realtime) aktivieren, falls in Supabase eingeschaltet
     const channel = supabase
       .channel('reservations-live')
       .on(
@@ -205,16 +240,18 @@ export default function SchlossArdeckApp() {
   // Check free tables for chosen date, time, guests, area
   const matchingFreeTables = useMemo(() => {
     if (availableSlots.length === 0) return [];
+    if (!terraceOpen && preferredArea === 'Terrasse') return [];
     const activeForDate = reservations.filter(
       (r) => r.date === selectedDate && r.status !== 'cancelled' && r.status !== 'completed'
     );
     return TABLES.filter((t) => {
+      if (!terraceOpen && t.area === 'Terrasse') return false;
       if (t.area !== preferredArea) return false;
       if (t.seats < guests) return false;
       const isOccupied = activeForDate.some((r) => r.tableNumber === t.number);
       return !isOccupied;
     }).sort((a, b) => a.seats - b.seats);
-  }, [reservations, selectedDate, preferredArea, guests, availableSlots]);
+  }, [reservations, selectedDate, preferredArea, guests, availableSlots, terraceOpen]);
 
   // Submit new reservation
   const handleCreateReservation = async (e) => {
@@ -353,19 +390,24 @@ export default function SchlossArdeckApp() {
       });
   }, [reservations, adminDate, areaFilter, searchQuery]);
 
+  const activeTables = useMemo(
+    () => (terraceOpen ? TABLES : TABLES.filter((t) => t.area === 'Gastraum')),
+    [terraceOpen]
+  );
+
   const stats = useMemo(() => {
     const active = reservations.filter(
       (r) => r.date === adminDate && r.status !== 'cancelled'
     );
     const totalGuests = active.reduce((sum, r) => sum + r.guests, 0);
-    const totalCapacity = TABLES.reduce((sum, t) => sum + t.seats, 0);
-    const occupancy = Math.min(100, Math.round((totalGuests / totalCapacity) * 100));
+    const totalCapacity = activeTables.reduce((sum, t) => sum + t.seats, 0);
+    const occupancy = totalCapacity > 0 ? Math.min(100, Math.round((totalGuests / totalCapacity) * 100)) : 0;
     return {
       count: active.length,
       guests: totalGuests,
       occupancy,
     };
-  }, [reservations, adminDate]);
+  }, [reservations, adminDate, activeTables]);
 
   return (
     <div className="min-h-screen bg-[#F7F6F2] text-[#1C1E1D] pb-24 sm:pb-12">
@@ -609,18 +651,34 @@ export default function SchlossArdeckApp() {
                         <Home className="w-4 h-4 text-[#C5A059]" />
                         <span className="text-sm font-semibold">Gastraum</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreferredArea('Terrasse')}
-                        className={`p-3 rounded-xl border text-left transition flex flex-col gap-1 ${
-                          preferredArea === 'Terrasse'
-                            ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
-                            : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
-                        }`}
-                      >
-                        <Sun className="w-4 h-4 text-[#C5A059]" />
-                        <span className="text-sm font-semibold">Terrasse</span>
-                      </button>
+
+                      {terraceOpen ? (
+                        <button
+                          type="button"
+                          onClick={() => setPreferredArea('Terrasse')}
+                          className={`p-3 rounded-xl border text-left transition flex flex-col gap-1 ${
+                            preferredArea === 'Terrasse'
+                              ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                              : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+                          }`}
+                        >
+                          <Sun className="w-4 h-4 text-[#C5A059]" />
+                          <span className="text-sm font-semibold">Terrasse</span>
+                        </button>
+                      ) : (
+                        <div
+                          title="Unsere Terrasse befindet sich aktuell in der Winterpause"
+                          className="p-3 rounded-xl border border-stone-200 bg-stone-100 text-stone-400 text-left flex flex-col gap-1 cursor-not-allowed select-none"
+                        >
+                          <div className="flex items-center justify-between">
+                            <Snowflake className="w-4 h-4 text-stone-400" />
+                            <span className="text-[10px] font-semibold uppercase tracking-wider bg-stone-200 text-stone-500 px-1.5 py-0.5 rounded">
+                              Winterpause
+                            </span>
+                          </div>
+                          <span className="text-sm font-semibold">Terrasse</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -759,7 +817,7 @@ export default function SchlossArdeckApp() {
                       <div className="text-sm">
                         <strong>Keine Online-Kapazität frei</strong>
                         <p className="text-rose-800 mt-0.5">
-                          Im Bereich <strong>{preferredArea}</strong> ist für {guests} Personen online nichts mehr frei. Wechseln Sie ggf. den Bereich oder rufen Sie uns direkt an:{' '}
+                          Im Bereich <strong>{preferredArea}</strong> ist für {guests} Personen online nichts mehr frei. Rufen Sie uns gerne direkt an:{' '}
                           <a href="tel:067254244" className="font-bold underline">
                             0 67 25 - 42 44
                           </a>
@@ -911,8 +969,8 @@ export default function SchlossArdeckApp() {
       {activeTab === 'admin' && isUnlocked && (
         <main className="max-w-6xl mx-auto px-4 py-6 space-y-6">
           {/* Top Bar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+            <div className="flex flex-wrap items-center gap-2.5">
               <input
                 type="date"
                 value={adminDate}
@@ -925,6 +983,29 @@ export default function SchlossArdeckApp() {
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
                 Aktualisieren
+              </button>
+
+              {/* Terrassen-Schalter für Saison / Winterpause */}
+              <button
+                type="button"
+                onClick={toggleTerrace}
+                className={`px-3.5 py-2 rounded-xl border text-sm font-semibold flex items-center gap-2 transition ${
+                  terraceOpen
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-sky-50 text-sky-900 border-sky-300 hover:bg-sky-100'
+                }`}
+              >
+                {terraceOpen ? (
+                  <>
+                    <Sun className="w-4 h-4 text-amber-600" />
+                    Terrasse: Geöffnet
+                  </>
+                ) : (
+                  <>
+                    <Snowflake className="w-4 h-4 text-sky-600" />
+                    Terrasse: Winterpause
+                  </>
+                )}
               </button>
             </div>
 
@@ -974,6 +1055,7 @@ export default function SchlossArdeckApp() {
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2.5">
                 {TABLES.map((table) => {
+                  const isTerraceClosed = !terraceOpen && table.area === 'Terrasse';
                   const booking = reservations.find(
                     (r) =>
                       r.date === adminDate &&
@@ -989,6 +1071,8 @@ export default function SchlossArdeckApp() {
                           ? booking.status === 'seated'
                             ? 'bg-amber-50 border-amber-300'
                             : 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                          : isTerraceClosed
+                          ? 'bg-stone-100 border-stone-200 opacity-60'
                           : 'bg-[#FAF9F6] border-[#E2DFD7]'
                       }`}
                     >
@@ -1005,6 +1089,8 @@ export default function SchlossArdeckApp() {
                             {booking.time} Uhr · {booking.guests} Pers.
                           </p>
                         </div>
+                      ) : isTerraceClosed ? (
+                        <p className="mt-2 text-xs text-stone-500 font-medium">Winterpause</p>
                       ) : (
                         <p className="mt-2 text-xs text-emerald-700 font-medium">Frei</p>
                       )}
@@ -1130,6 +1216,7 @@ export default function SchlossArdeckApp() {
       {showWalkInModal && (
         <WalkInModal
           defaultDate={adminDate}
+          terraceOpen={terraceOpen}
           onClose={() => setShowWalkInModal(false)}
           onSave={async (newItem) => {
             if (isSupabaseConfigured && supabase) {
@@ -1180,7 +1267,7 @@ export default function SchlossArdeckApp() {
   );
 }
 
-function WalkInModal({ defaultDate, onClose, onSave }) {
+function WalkInModal({ defaultDate, terraceOpen, onClose, onSave }) {
   const [date, setDate] = useState(defaultDate);
   const [time, setTime] = useState('18:30');
   const [guests, setGuests] = useState(2);
@@ -1262,7 +1349,7 @@ function WalkInModal({ defaultDate, onClose, onSave }) {
                 className="w-full px-2 py-2 rounded-xl border border-[#E2DFD7] text-base bg-white"
               >
                 <option value="Gastraum">Gastraum</option>
-                <option value="Terrasse">Terrasse</option>
+                {terraceOpen && <option value="Terrasse">Terrasse</option>}
               </select>
             </div>
             <div>
@@ -1272,7 +1359,7 @@ function WalkInModal({ defaultDate, onClose, onSave }) {
                 onChange={(e) => setTableNumber(e.target.value)}
                 className="w-full px-2 py-2 rounded-xl border border-[#E2DFD7] text-base bg-white"
               >
-                {TABLES.map((t) => (
+                {TABLES.filter((t) => terraceOpen || t.area === 'Gastraum').map((t) => (
                   <option key={t.id} value={t.number}>
                     Tisch {t.number} ({t.seats}P)
                   </option>
