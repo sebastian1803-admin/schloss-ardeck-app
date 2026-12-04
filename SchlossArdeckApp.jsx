@@ -1042,8 +1042,11 @@ export default function SchlossArdeckApp() {
   return (
     <div className="min-h-screen bg-[#F7F6F2] text-[#1C1E1D] pb-24 sm:pb-12">
       {/* Top Header */}
-      <header className="bg-[#1E2D24] text-white border-b-2 border-[#C5A059] sticky top-0 z-30 shadow-md">
-        <div className="max-w-6xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+      <header
+        style={{ paddingTop: 'max(0.875rem, env(safe-area-inset-top))' }}
+        className="bg-[#1E2D24] text-white border-b-2 border-[#C5A059] sticky top-0 z-30 shadow-md"
+      >
+        <div className="max-w-6xl mx-auto px-4 pb-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#C5A059]/15 border border-[#C5A059] flex items-center justify-center font-serif font-bold text-[#C5A059] text-lg shrink-0">
               SA
