@@ -1469,7 +1469,18 @@ export default function SchlossArdeckApp() {
                     {loading && <RefreshCw className="w-4 h-4 animate-spin text-[#646966]" />}
                   </div>
 
-                  {availableSlots.length === 0 ? (
+                  {selectedDateClosedPeriod ? (
+                    <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-3">
+                      <Calendar className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+                      <div className="text-sm">
+                        <strong>{selectedDateClosedPeriod.label || 'Betriebsferien'}</strong>
+                        <p className="text-amber-900 mt-0.5">
+                          Vom {formatDateGerman(selectedDateClosedPeriod.startDate)} bis{' '}
+                          {formatDateGerman(selectedDateClosedPeriod.endDate)} bleibt unser Restaurant geschlossen. In diesem Zeitraum sind keine Reservierungen möglich.
+                        </p>
+                      </div>
+                    </div>
+                  ) : availableSlots.length === 0 ? (
                     <div className="p-4 rounded-xl bg-stone-100 text-stone-700 text-sm">
                       {rawSlotsForDate.length === 0
                         ? 'Am gewählten Tag ist Ruhetag (Dienstag & Mittwoch geschlossen).'
