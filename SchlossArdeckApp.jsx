@@ -1180,24 +1180,22 @@ export default function SchlossArdeckApp() {
             </p>
 
             {/* 4 PIN Boxes */}
-            <div className="flex justify-center gap-3 my-6">
+            <div className="grid grid-cols-4 gap-2.5 max-w-[270px] mx-auto my-6">
               {pinDigits.map((digit, idx) => (
-                <input
+                <div
                   key={idx}
                   ref={pinRefs[idx]}
-                  type="password"
-                  readOnly
-                  inputMode="none"
-                  value={digit ? '•' : ''}
                   aria-label={`PIN Ziffer ${idx + 1}`}
-                  className={`w-13 h-14 sm:w-14 sm:h-16 text-center text-2xl font-bold rounded-xl border-2 bg-[#FAF9F6] focus:outline-none ${
+                  className={`h-14 sm:h-16 w-full flex items-center justify-center text-2xl font-bold rounded-xl border-2 bg-[#FAF9F6] select-none transition ${
                     pinError
                       ? 'border-rose-500 text-rose-600 bg-rose-50'
                       : digit
                       ? 'border-[#C5A059] text-[#1E2D24]'
-                      : 'border-[#E2DFD7]'
+                      : 'border-[#E2DFD7] text-[#646966]'
                   }`}
-                />
+                >
+                  {digit ? '•' : ''}
+                </div>
               ))}
             </div>
 
