@@ -28,6 +28,8 @@ import {
   Snowflake,
   Ban,
   Trash2,
+  BarChart3,
+  Download,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -98,6 +100,41 @@ function formatDateISO(date) {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function getMondayISO(dateStr) {
+  if (!dateStr) return '';
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const day = dt.getDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  dt.setDate(dt.getDate() + diff);
+  return formatDateISO(dt);
+}
+
+function addDaysISO(dateStr, days) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + days);
+  return formatDateISO(dt);
+}
+
+function getMonthRangeISO(monthStr) {
+  // monthStr format: 'YYYY-MM'
+  if (!monthStr) return { start: '', end: '' };
+  const [y, m] = monthStr.split('-').map(Number);
+  const start = `${y}-${String(m).padStart(2, '0')}-01`;
+  const lastDay = new Date(y, m, 0).getDate();
+  const end = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  return { start, end };
+}
+
+function escapeCsvCell(val) {
+  const s = String(val ?? '');
+  if (s.includes(';') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
 }
 
 function getNextOpenDate() {
@@ -200,6 +237,10 @@ export default function SchlossArdeckApp() {
 
   // Admin dashboard state
   const [adminDate, setAdminDate] = useState(getNextOpenDate);
+  const [adminSubView, setAdminSubView] = useState('daily'); // 'daily' | 'stats'
+  const [statsPeriod, setStatsPeriod] = useState('week'); // 'week' | 'month'
+  const [statsAnchorDate, setStatsAnchorDate] = useState(getNextOpenDate);
+  const [statsMonth, setStatsMonth] = useState(() => getNextOpenDate().slice(0, 7));
   const [areaFilter, setAreaFilter] = useState('Alle');
   const [searchQuery, setSearchQuery] = useState('');
   const [showWalkInModal, setShowWalkInModal] = useState(false);
@@ -654,6 +695,148 @@ export default function SchlossArdeckApp() {
       blockedCount: activeTables.filter((t) => blockedSetForAdminDate.has(t.number)).length,
     };
   }, [reservations, adminDate, activeTables, blockedSetForAdminDate]);
+
+  // Auswertungszeitraum für Wochen- oder Monatsstatistik
+  const periodRange = useMemo(() => {
+    if (statsPeriod === 'week') {
+      const start = getMondayISO(statsAnchorDate || adminDate);
+      const end = addDaysISO(start, 6);
+      return {
+        start,
+        end,
+        label: `Woche vom ${start.split('-').reverse().join('.')} bis ${end.split('-').reverse().join('.')}`,
+      };
+    }
+    const { start, end } = getMonthRangeISO(statsMonth);
+    const [y, m] = (statsMonth || '').split('-');
+    const monthNames = [
+      'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
+      'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember',
+    ];
+    const mLabel = y && m ? `${monthNames[Number(m) - 1] || m} ${y}` : statsMonth;
+    return { start, end, label: mLabel };
+  }, [statsPeriod, statsAnchorDate, statsMonth, adminDate]);
+
+  const periodReservations = useMemo(() => {
+    if (!periodRange.start || !periodRange.end) return [];
+    return reservations.filter(
+      (r) => r.date >= periodRange.start && r.date <= periodRange.end
+    );
+  }, [reservations, periodRange]);
+
+  const periodSummary = useMemo(() => {
+    const valid = periodReservations.filter((r) => r.status !== 'cancelled');
+    const cancelled = periodReservations.filter((r) => r.status === 'cancelled');
+    const completedOrSeated = valid.filter(
+      (r) => r.status === 'completed' || r.status === 'seated'
+    );
+    const totalGuests = valid.reduce((sum, r) => sum + Number(r.guests || 0), 0);
+    const gastraumGuests = valid
+      .filter((r) => r.area === 'Gastraum')
+      .reduce((sum, r) => sum + Number(r.guests || 0), 0);
+    const terrasseGuests = valid
+      .filter((r) => r.area === 'Terrasse')
+      .reduce((sum, r) => sum + Number(r.guests || 0), 0);
+    const avgPartySize = valid.length > 0 ? (totalGuests / valid.length).toFixed(1) : '0.0';
+
+    // Gruppierung nach Datum für Tagesübersicht innerhalb des Zeitraums
+    const byDateMap = new Map();
+    for (const r of periodReservations) {
+      if (!byDateMap.has(r.date)) {
+        byDateMap.set(r.date, {
+          date: r.date,
+          bookings: 0,
+          guests: 0,
+          gastraumGuests: 0,
+          terrasseGuests: 0,
+          cancelledCount: 0,
+        });
+      }
+      const entry = byDateMap.get(r.date);
+      if (r.status === 'cancelled') {
+        entry.cancelledCount += 1;
+      } else {
+        entry.bookings += 1;
+        entry.guests += Number(r.guests || 0);
+        if (r.area === 'Terrasse') {
+          entry.terrasseGuests += Number(r.guests || 0);
+        } else {
+          entry.gastraumGuests += Number(r.guests || 0);
+        }
+      }
+    }
+
+    const dailyBreakdown = Array.from(byDateMap.values()).sort((a, b) =>
+      a.date.localeCompare(b.date)
+    );
+
+    // Top-Uhrzeiten
+    const timeMap = new Map();
+    for (const r of valid) {
+      const current = timeMap.get(r.time) || { time: r.time, bookings: 0, guests: 0 };
+      current.bookings += 1;
+      current.guests += Number(r.guests || 0);
+      timeMap.set(r.time, current);
+    }
+    const topTimes = Array.from(timeMap.values())
+      .sort((a, b) => b.guests - a.guests || a.time.localeCompare(b.time))
+      .slice(0, 5);
+
+    return {
+      totalBookings: valid.length,
+      totalGuests,
+      gastraumGuests,
+      terrasseGuests,
+      cancelledCount: cancelled.length,
+      completedOrSeatedCount: completedOrSeated.length,
+      avgPartySize,
+      dailyBreakdown,
+      topTimes,
+    };
+  }, [periodReservations]);
+
+  const handleExportStatsCsv = () => {
+    const headers = [
+      'Datum',
+      'Uhrzeit',
+      'Code',
+      'Gast',
+      'Telefon',
+      'Personen',
+      'Bereich',
+      'Tisch',
+      'Status',
+      'Notiz',
+    ];
+    const rows = periodReservations.map((r) => [
+      r.date,
+      r.time,
+      r.bookingCode,
+      r.guestName,
+      r.guestPhone,
+      r.guests,
+      r.area,
+      `Tisch ${r.tableNumber}`,
+      r.status,
+      r.notes || '',
+    ]);
+    const csvContent =
+      '\uFEFF' +
+      [headers, ...rows]
+        .map((row) => row.map(escapeCsvCell).join(';'))
+        .join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const slug = statsPeriod === 'week' ? `woche-${periodRange.start}` : `monat-${statsMonth}`;
+    link.href = url;
+    link.setAttribute('download', `schloss-ardeck-statistik-${slug}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="min-h-screen bg-[#F7F6F2] text-[#1C1E1D] pb-24 sm:pb-12">
@@ -1255,12 +1438,47 @@ export default function SchlossArdeckApp() {
           {/* Top Bar */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
             <div className="flex flex-wrap items-center gap-2.5">
-              <input
-                type="date"
-                value={adminDate}
-                onChange={(e) => setAdminDate(e.target.value)}
-                className="px-3.5 py-2 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base font-semibold text-[#1E2D24]"
-              />
+              {/* Sub-Navigation: Tagesplan vs. Statistiken */}
+              <div className="inline-flex rounded-xl bg-[#F7F6F2] p-1 border border-[#E2DFD7]">
+                <button
+                  type="button"
+                  onClick={() => setAdminSubView('daily')}
+                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+                    adminSubView === 'daily'
+                      ? 'bg-[#1E2D24] text-white shadow-sm'
+                      : 'text-[#646966] hover:text-[#1E2D24]'
+                  }`}
+                >
+                  <Calendar className="w-4 h-4 text-[#C5A059]" />
+                  Tagesplan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminSubView('stats');
+                    setStatsAnchorDate(adminDate);
+                    setStatsMonth(adminDate.slice(0, 7));
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+                    adminSubView === 'stats'
+                      ? 'bg-[#1E2D24] text-white shadow-sm'
+                      : 'text-[#646966] hover:text-[#1E2D24]'
+                  }`}
+                >
+                  <BarChart3 className="w-4 h-4 text-[#C5A059]" />
+                  Statistiken
+                </button>
+              </div>
+
+              {adminSubView === 'daily' && (
+                <input
+                  type="date"
+                  value={adminDate}
+                  onChange={(e) => setAdminDate(e.target.value)}
+                  className="px-3.5 py-2 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base font-semibold text-[#1E2D24]"
+                />
+              )}
+
               <button
                 onClick={fetchReservations}
                 className="px-3.5 py-2 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] border border-[#E2DFD7] text-sm font-medium flex items-center gap-1.5 transition"
@@ -1311,6 +1529,200 @@ export default function SchlossArdeckApp() {
             </div>
           </div>
 
+          {adminSubView === 'stats' ? (
+            <section className="space-y-6">
+              {/* Filterleiste für Wochen- oder Monatsstatistik */}
+              <div className="bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="inline-flex rounded-xl bg-[#F7F6F2] p-1 border border-[#E2DFD7]">
+                    <button
+                      type="button"
+                      onClick={() => setStatsPeriod('week')}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition ${
+                        statsPeriod === 'week'
+                          ? 'bg-[#C5A059] text-[#1E2D24]'
+                          : 'text-[#646966] hover:text-[#1E2D24]'
+                      }`}
+                    >
+                      Wochenstatistik
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatsPeriod('month')}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition ${
+                        statsPeriod === 'month'
+                          ? 'bg-[#C5A059] text-[#1E2D24]'
+                          : 'text-[#646966] hover:text-[#1E2D24]'
+                      }`}
+                    >
+                      Monatsstatistik
+                    </button>
+                  </div>
+
+                  {statsPeriod === 'week' ? (
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-semibold text-[#646966]">Tag in der Woche:</label>
+                      <input
+                        type="date"
+                        value={statsAnchorDate}
+                        onChange={(e) => setStatsAnchorDate(e.target.value)}
+                        className="px-3 py-2 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-sm font-semibold text-[#1E2D24]"
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-semibold text-[#646966]">Monat:</label>
+                      <input
+                        type="month"
+                        value={statsMonth}
+                        onChange={(e) => setStatsMonth(e.target.value)}
+                        className="px-3 py-2 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-sm font-semibold text-[#1E2D24]"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between md:justify-end gap-3">
+                  <span className="text-xs sm:text-sm font-semibold text-[#1E2D24] bg-[#FAF9F6] px-3 py-1.5 rounded-lg border border-[#E2DFD7]">
+                    {periodRange.label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleExportStatsCsv}
+                    className="px-4 py-2 rounded-xl bg-[#1E2D24] text-white text-xs sm:text-sm font-semibold hover:bg-[#293D31] flex items-center gap-1.5 transition shrink-0"
+                  >
+                    <Download className="w-4 h-4 text-[#C5A059]" />
+                    CSV exportieren
+                  </button>
+                </div>
+              </div>
+
+              {/* Kennzahlen der gewählten Periode */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+                  <span className="text-xs text-[#646966] font-medium">Gäste gesamt</span>
+                  <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">
+                    {periodSummary.totalGuests}
+                  </p>
+                  <span className="text-[11px] text-[#646966] block mt-0.5">
+                    Ø {periodSummary.avgPartySize} Gäste pro Buchung
+                  </span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+                  <span className="text-xs text-[#646966] font-medium">Aktive Reservierungen</span>
+                  <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">
+                    {periodSummary.totalBookings}
+                  </p>
+                  <span className="text-[11px] text-[#646966] block mt-0.5">
+                    Davon platziert/abgeschl.: {periodSummary.completedOrSeatedCount}
+                  </span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+                  <span className="text-xs text-[#646966] font-medium">Gastraum vs. Terrasse</span>
+                  <p className="text-lg sm:text-xl font-bold text-[#1E2D24] mt-1.5">
+                    {periodSummary.gastraumGuests} / {periodSummary.terrasseGuests} P.
+                  </p>
+                  <span className="text-[11px] text-[#646966] block mt-0.5">
+                    Gastraum · Terrasse
+                  </span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+                  <span className="text-xs text-[#646966] font-medium">Stornierungen</span>
+                  <p className="text-2xl sm:text-3xl font-bold text-rose-700 mt-1">
+                    {periodSummary.cancelledCount}
+                  </p>
+                  <span className="text-[11px] text-[#646966] block mt-0.5">
+                    Im ausgewählten Zeitraum
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* Tagesweise Aufschlüsselung */}
+                <div className="lg:col-span-8 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
+                  <h3 className="font-serif text-lg font-bold text-[#1E2D24]">
+                    Tagesübersicht ({periodRange.label})
+                  </h3>
+
+                  {periodSummary.dailyBreakdown.length === 0 ? (
+                    <div className="text-center py-8 text-sm text-[#646966]">
+                      Für diesen Zeitraum liegen noch keine Reservierungen vor.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#E2DFD7] text-xs uppercase text-[#646966]">
+                            <th className="py-2.5 pr-3">Datum</th>
+                            <th className="py-2.5 px-3">Buchungen</th>
+                            <th className="py-2.5 px-3">Gäste</th>
+                            <th className="py-2.5 px-3">Gastraum</th>
+                            <th className="py-2.5 px-3">Terrasse</th>
+                            <th className="py-2.5 pl-3">Storno</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EAE7DF]">
+                          {periodSummary.dailyBreakdown.map((day) => (
+                            <tr key={day.date} className="hover:bg-[#FAF9F6]">
+                              <td className="py-3 pr-3 font-semibold text-[#1E2D24] whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAdminDate(day.date);
+                                    setAdminSubView('daily');
+                                  }}
+                                  className="hover:underline text-left"
+                                >
+                                  {day.date.split('-').reverse().join('.')}
+                                </button>
+                              </td>
+                              <td className="py-3 px-3">{day.bookings}</td>
+                              <td className="py-3 px-3 font-bold text-[#1E2D24]">{day.guests}</td>
+                              <td className="py-3 px-3 text-[#646966]">{day.gastraumGuests}</td>
+                              <td className="py-3 px-3 text-[#646966]">{day.terrasseGuests}</td>
+                              <td className="py-3 pl-3 text-rose-700 font-medium">
+                                {day.cancelledCount}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Beliebteste Uhrzeiten */}
+                <div className="lg:col-span-4 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
+                  <h3 className="font-serif text-lg font-bold text-[#1E2D24]">
+                    Stärkste Uhrzeiten
+                  </h3>
+                  {periodSummary.topTimes.length === 0 ? (
+                    <p className="text-sm text-[#646966]">Keine Daten vorhanden.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {periodSummary.topTimes.map((item) => (
+                        <div
+                          key={item.time}
+                          className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E2DFD7] flex items-center justify-between"
+                        >
+                          <div>
+                            <p className="font-bold text-[#1E2D24]">{item.time} Uhr</p>
+                            <p className="text-xs text-[#646966]">
+                              {item.bookings} {item.bookings === 1 ? 'Reservierung' : 'Reservierungen'}
+                            </p>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-lg bg-[#1E2D24] text-[#C5A059] text-xs font-bold">
+                            {item.guests} Gäste
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          ) : (
+            <>
           {/* KPI Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
@@ -1658,6 +2070,9 @@ export default function SchlossArdeckApp() {
           </div>
         </div>
       )}
+
+            </>
+          )}
 
       {/* Walk-In / Phone Reservation Modal */}
       {showWalkInModal && (
