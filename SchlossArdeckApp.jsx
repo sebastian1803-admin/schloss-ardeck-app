@@ -90,7 +90,7 @@ function getTimeSlotsForDate(dateStr) {
   if (day === 0) {
     return ['11:30', '12:00', '12:30', '13:00', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
   }
-  return ['17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00', '21:30'];
+  return ['17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
 }
 
 function formatDateISO(date) {
@@ -210,12 +210,19 @@ export default function SchlossArdeckApp() {
     }
   }, [terraceOpen, preferredArea]);
 
-  // Quick date chips (next 10 days)
+  // Maximaler Buchungsvorlauf für Gäste: 14 Tage (2 Wochen)
+  const maxBookingDateISO = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 14);
+    return formatDateISO(d);
+  }, []);
+
+  // Quick date chips (alle 15 Tage inkl. heute bis +14 Tage)
   const dateChips = useMemo(() => {
     const chips = [];
     const today = new Date();
     const weekdays = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i <= 14; i++) {
       const d = new Date(today);
       d.setDate(today.getDate() + i);
       const iso = formatDateISO(d);
@@ -350,7 +357,8 @@ export default function SchlossArdeckApp() {
   }, [availableSlots, selectedTime]);
 
   // Prüft für eine konkrete Uhrzeit, welche Tische noch frei sind (2,5 Std. Zeitfenster + nicht gesperrt)
-  const getFreeTablesForSlot = (dateStr, timeStr, guestCount, areaName) => {
+  // Gibt Optionen zurück: entweder Einzel-Tisch ([table]) oder bei 8 Personen auch zwei 4er-Tische ([tableA, tableB])
+  const getAllocationOptionsForSlot = (dateStr, timeStr, guestCount, areaName) => {
     if (!terraceOpen && areaName === 'Terrasse') return [];
     const activeForDate = reservations.filter(
       (r) => r.date === dateStr && r.status !== 'cancelled' && r.status !== 'completed'
@@ -358,79 +366,121 @@ export default function SchlossArdeckApp() {
     const blockedForDate = new Set(
       blockedTables.filter((b) => b.date === dateStr).map((b) => b.tableNumber)
     );
-    return TABLES.filter((t) => {
+
+    const allFreeInArea = TABLES.filter((t) => {
       if (!terraceOpen && t.area === 'Terrasse') return false;
       if (t.area !== areaName) return false;
-      if (t.seats < guestCount) return false;
       if (blockedForDate.has(t.number)) return false;
-      // Tisch ist nur belegt, wenn eine aktive Buchung an diesem Tisch sich zeitlich überschneidet
       const isOccupiedAtTime = activeForDate.some(
         (r) => r.tableNumber === t.number && doTimesOverlap(r.time, timeStr)
       );
       return !isOccupiedAtTime;
     }).sort((a, b) => a.seats - b.seats || a.number - b.number);
+
+    // 1. Passende Einzeltische (kleinster passender Tisch zuerst)
+    const singleOptions = allFreeInArea
+      .filter((t) => t.seats >= guestCount)
+      .map((t) => [t]);
+
+    // 2. Sonderregel für 8 Personen: Falls kein 8er-Tisch frei ist (oder zusätzlich), zwei 4er-Tische kombinieren
+    if (Number(guestCount) === 8) {
+      const freeFourTops = allFreeInArea.filter((t) => t.seats === 4);
+      const pairOptions = [];
+      for (let i = 0; i + 1 < freeFourTops.length; i += 2) {
+        pairOptions.push([freeFourTops[i], freeFourTops[i + 1]]);
+      }
+      return [...singleOptions, ...pairOptions];
+    }
+
+    return singleOptions;
   };
 
-  // Freie Tische für die aktuell gewählte Uhrzeit
-  const matchingFreeTables = useMemo(() => {
+  // Verfügbare Tisch-Optionen für die aktuell gewählte Uhrzeit
+  const matchingAllocations = useMemo(() => {
     if (availableSlots.length === 0) return [];
-    return getFreeTablesForSlot(selectedDate, selectedTime, guests, preferredArea);
+    return getAllocationOptionsForSlot(selectedDate, selectedTime, guests, preferredArea);
   }, [reservations, blockedTables, selectedDate, selectedTime, preferredArea, guests, availableSlots, terraceOpen]);
 
   // Verfügbarkeit pro Uhrzeit-Button berechnen (damit ausgebuchte Uhrzeiten direkt erkennbar sind)
   const slotAvailabilityMap = useMemo(() => {
     const map = {};
     for (const slot of availableSlots) {
-      map[slot] = getFreeTablesForSlot(selectedDate, slot, guests, preferredArea).length;
+      map[slot] = getAllocationOptionsForSlot(selectedDate, slot, guests, preferredArea).length;
     }
     return map;
   }, [availableSlots, reservations, blockedTables, selectedDate, guests, preferredArea, terraceOpen]);
 
-  // Submit new reservation
+  // Submit new reservation (unterstützt Einzel-Tisch sowie 2x 4er-Tisch bei 8 Personen)
   const handleCreateReservation = async (e) => {
     e.preventDefault();
     if (!guestName.trim() || !guestPhone.trim() || !privacyAccepted) return;
-    if (matchingFreeTables.length === 0) return;
+    if (selectedDate > maxBookingDateISO) {
+      setDbError('Online-Reservierungen sind maximal 14 Tage im Voraus möglich.');
+      return;
+    }
+    if (matchingAllocations.length === 0) return;
 
     setSubmitting(true);
     setDbError('');
-    const assignedTable = matchingFreeTables[0];
+    const chosenTables = matchingAllocations[0];
     const bookingCode = generateBookingCode();
+    const isCombined = chosenTables.length > 1;
+    const combinedLabel = chosenTables.map((t) => `Tisch ${t.number}`).join(' + ');
 
-    const payload = {
-      booking_code: bookingCode,
-      reservation_date: selectedDate,
-      reservation_time: selectedTime,
-      guests: Number(guests),
-      area: preferredArea,
-      table_number: assignedTable.number,
-      guest_name: guestName.trim(),
-      guest_phone: guestPhone.trim(),
-      guest_email: guestEmail.trim() || null,
-      notes: notes.trim() || null,
-      status: 'confirmed',
-    };
+    const rowsToInsert = chosenTables.map((tbl, idx) => {
+      const splitGuests = isCombined
+        ? idx === 0
+          ? Math.ceil(Number(guests) / 2)
+          : Math.floor(Number(guests) / 2)
+        : Number(guests);
+      const combinedNote = isCombined
+        ? `Kombi-Tisch (${combinedLabel} für ${guests} Pers.)${notes.trim() ? ' · ' + notes.trim() : ''}`
+        : notes.trim() || null;
+
+      return {
+        booking_code: bookingCode,
+        reservation_date: selectedDate,
+        reservation_time: selectedTime,
+        guests: splitGuests,
+        area: preferredArea,
+        table_number: tbl.number,
+        guest_name: guestName.trim(),
+        guest_phone: guestPhone.trim(),
+        guest_email: guestEmail.trim() || null,
+        notes: combinedNote,
+        status: 'confirmed',
+      };
+    });
 
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase
         .from('reservations')
-        .insert([payload])
-        .select()
-        .single();
+        .insert(rowsToInsert)
+        .select();
 
-      if (error) {
+      if (error || !data || data.length === 0) {
         console.error('Insert Fehler:', error);
         setDbError('Reservierung konnte nicht gespeichert werden. Bitte rufen Sie uns kurz unter 0 67 25 - 42 44 an.');
         setSubmitting(false);
         return;
       }
-      const mapped = mapFromDb(data);
-      setReservations((prev) => [...prev, mapped]);
-      setConfirmedBooking(mapped);
+      const mappedRows = data.map(mapFromDb);
+      setReservations((prev) => [...prev, ...mappedRows]);
+      setConfirmedBooking({
+        ...mappedRows[0],
+        guests: Number(guests),
+        tableDisplay: combinedLabel,
+      });
     } else {
-      const fallback = mapFromDb({ id: crypto.randomUUID(), ...payload });
-      setReservations((prev) => [...prev, fallback]);
-      setConfirmedBooking(fallback);
+      const mappedRows = rowsToInsert.map((row) =>
+        mapFromDb({ id: crypto.randomUUID(), ...row })
+      );
+      setReservations((prev) => [...prev, ...mappedRows]);
+      setConfirmedBooking({
+        ...mappedRows[0],
+        guests: Number(guests),
+        tableDisplay: combinedLabel,
+      });
     }
 
     setGuestName('');
@@ -762,13 +812,26 @@ export default function SchlossArdeckApp() {
                       </button>
                     ))}
                   </div>
-                  <input
-                    type="date"
-                    value={selectedDate}
-                    min={formatDateISO(new Date())}
-                    onChange={(e) => setSelectedDate(e.target.value)}
-                    className="w-full sm:w-auto px-3.5 py-2.5 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
-                  />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      type="date"
+                      value={selectedDate}
+                      min={formatDateISO(new Date())}
+                      max={maxBookingDateISO}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        const minIso = formatDateISO(new Date());
+                        if (val < minIso) setSelectedDate(minIso);
+                        else if (val > maxBookingDateISO) setSelectedDate(maxBookingDateISO);
+                        else setSelectedDate(val);
+                      }}
+                      className="w-full sm:w-auto px-3.5 py-2.5 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
+                    />
+                    <span className="text-xs text-[#646966]">
+                      Online-Reservierungen sind bis zu 14 Tage im Voraus möglich.
+                    </span>
+                  </div>
                 </div>
 
                 {/* 2. Personen & Bereich */}
@@ -794,6 +857,13 @@ export default function SchlossArdeckApp() {
                         </button>
                       ))}
                     </div>
+                    <p className="text-xs text-[#646966] pt-0.5">
+                      Ab 9 Personen ist eine Reservierung nur auf Anfrage / telefonisch unter{' '}
+                      <a href="tel:067254244" className="font-semibold text-[#1E2D24] underline">
+                        0 67 25 - 42 44
+                      </a>{' '}
+                      möglich.
+                    </p>
                   </div>
 
                   <div className="space-y-2">
@@ -948,12 +1018,12 @@ export default function SchlossArdeckApp() {
 
                 <button
                   type="submit"
-                  disabled={submitting || availableSlots.length === 0 || matchingFreeTables.length === 0}
+                  disabled={submitting || availableSlots.length === 0 || matchingAllocations.length === 0}
                   className="w-full py-4 rounded-xl bg-[#1E2D24] text-white font-semibold text-base hover:bg-[#293D31] disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center justify-center gap-2 shadow-sm"
                 >
                   {submitting
                     ? 'Reservierung wird gespeichert...'
-                    : matchingFreeTables.length === 0 && availableSlots.length > 0
+                    : matchingAllocations.length === 0 && availableSlots.length > 0
                     ? 'Zu dieser Uhrzeit leider ausgebucht'
                     : 'Verbindlich Tisch reservieren'}
                   <ChevronRight className="w-5 h-5 text-[#C5A059]" />
@@ -974,7 +1044,7 @@ export default function SchlossArdeckApp() {
                     <div className="p-4 rounded-xl bg-stone-100 text-stone-700 text-sm">
                       Am gewählten Tag ist Ruhetag (Dienstag & Mittwoch geschlossen).
                     </div>
-                  ) : matchingFreeTables.length > 0 ? (
+                  ) : matchingAllocations.length > 0 ? (
                     <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3">
                       <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                       <div className="text-sm">
@@ -982,7 +1052,7 @@ export default function SchlossArdeckApp() {
                         <p className="text-emerald-800 mt-0.5">
                           Für {guests} {guests === 1 ? 'Person' : 'Personen'} im Bereich <strong>{preferredArea}</strong> am{' '}
                           {selectedDate.split('-').reverse().join('.')} um {selectedTime} Uhr sind noch{' '}
-                          {matchingFreeTables.length} {matchingFreeTables.length === 1 ? 'Tisch' : 'Tische'} frei.
+                          {matchingAllocations.length} {matchingAllocations.length === 1 ? 'Tisch' : 'Tische'} frei.
                         </p>
                       </div>
                     </div>
