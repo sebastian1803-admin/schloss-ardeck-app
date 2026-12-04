@@ -26,6 +26,7 @@ import {
   ShieldCheck,
   Database,
   Snowflake,
+  Ban,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -169,6 +170,16 @@ export default function SchlossArdeckApp() {
   };
 
   const [reservations, setReservations] = useState([]);
+  // Manuell gesperrte Tische: Liste aus { date: 'YYYY-MM-DD', tableNumber: 1..21 }
+  const [blockedTables, setBlockedTables] = useState(() => {
+    try {
+      const saved = localStorage.getItem('sa_blocked_tables');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [togglingTable, setTogglingTable] = useState(null);
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState('');
 
@@ -217,7 +228,7 @@ export default function SchlossArdeckApp() {
     return chips;
   }, []);
 
-  // Load reservations from Supabase
+  // Load reservations & blocked tables from Supabase
   const fetchReservations = async () => {
     if (!isSupabaseConfigured || !supabase) {
       setLoading(false);
@@ -225,18 +236,35 @@ export default function SchlossArdeckApp() {
     }
     setLoading(true);
     setDbError('');
-    const { data, error } = await supabase
-      .from('reservations')
-      .select('*')
-      .order('reservation_date', { ascending: true })
-      .order('reservation_time', { ascending: true });
+    const [resResponse, blockResponse] = await Promise.all([
+      supabase
+        .from('reservations')
+        .select('*')
+        .order('reservation_date', { ascending: true })
+        .order('reservation_time', { ascending: true }),
+      supabase.from('blocked_tables').select('*'),
+    ]);
 
-    if (error) {
-      console.error('Supabase Fehler:', error);
+    if (resResponse.error) {
+      console.error('Supabase Fehler:', resResponse.error);
       setDbError('Verbindung zur Datenbank fehlgeschlagen. Bitte prüfen Sie die Supabase-Einstellungen.');
-    } else if (data) {
-      setReservations(data.map(mapFromDb));
+    } else if (resResponse.data) {
+      setReservations(resResponse.data.map(mapFromDb));
     }
+
+    if (!blockResponse.error && blockResponse.data) {
+      const mappedBlocks = blockResponse.data.map((b) => ({
+        date: b.block_date,
+        tableNumber: b.table_number,
+      }));
+      setBlockedTables(mappedBlocks);
+      try {
+        localStorage.setItem('sa_blocked_tables', JSON.stringify(mappedBlocks));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
     setLoading(false);
   };
 
@@ -253,12 +281,64 @@ export default function SchlossArdeckApp() {
           fetchReservations();
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'blocked_tables' },
+        () => {
+          fetchReservations();
+        }
+      )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
   }, []);
+
+  // Tisch im Dashboard sperren oder wieder freigeben
+  const toggleTableBlock = async (dateStr, tableNumber) => {
+    if (togglingTable === tableNumber) return;
+    setTogglingTable(tableNumber);
+
+    const isCurrentlyBlocked = blockedTables.some(
+      (b) => b.date === dateStr && b.tableNumber === tableNumber
+    );
+
+    const updatedLocal = isCurrentlyBlocked
+      ? blockedTables.filter((b) => !(b.date === dateStr && b.tableNumber === tableNumber))
+      : [...blockedTables, { date: dateStr, tableNumber }];
+
+    setBlockedTables(updatedLocal);
+    try {
+      localStorage.setItem('sa_blocked_tables', JSON.stringify(updatedLocal));
+    } catch {
+      // ignore
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      if (isCurrentlyBlocked) {
+        const { error } = await supabase
+          .from('blocked_tables')
+          .delete()
+          .eq('block_date', dateStr)
+          .eq('table_number', tableNumber);
+        if (error) {
+          console.error('Fehler beim Entsperren:', error);
+          setDbError('Hinweis: Bitte führen Sie das SQL-Skript für "blocked_tables" in Supabase aus, damit Sperren dauerhaft gespeichert werden.');
+        }
+      } else {
+        const { error } = await supabase
+          .from('blocked_tables')
+          .insert([{ block_date: dateStr, table_number: tableNumber }]);
+        if (error) {
+          console.error('Fehler beim Sperren:', error);
+          setDbError('Hinweis: Bitte führen Sie das SQL-Skript für "blocked_tables" in Supabase aus, damit Sperren dauerhaft gespeichert werden.');
+        }
+      }
+    }
+
+    setTogglingTable(null);
+  };
 
   // Update valid time slots when guest date changes
   const availableSlots = useMemo(() => getTimeSlotsForDate(selectedDate), [selectedDate]);
@@ -268,16 +348,20 @@ export default function SchlossArdeckApp() {
     }
   }, [availableSlots, selectedTime]);
 
-  // Prüft für eine konkrete Uhrzeit, welche Tische noch frei sind (2,5 Std. Zeitfenster)
+  // Prüft für eine konkrete Uhrzeit, welche Tische noch frei sind (2,5 Std. Zeitfenster + nicht gesperrt)
   const getFreeTablesForSlot = (dateStr, timeStr, guestCount, areaName) => {
     if (!terraceOpen && areaName === 'Terrasse') return [];
     const activeForDate = reservations.filter(
       (r) => r.date === dateStr && r.status !== 'cancelled' && r.status !== 'completed'
     );
+    const blockedForDate = new Set(
+      blockedTables.filter((b) => b.date === dateStr).map((b) => b.tableNumber)
+    );
     return TABLES.filter((t) => {
       if (!terraceOpen && t.area === 'Terrasse') return false;
       if (t.area !== areaName) return false;
       if (t.seats < guestCount) return false;
+      if (blockedForDate.has(t.number)) return false;
       // Tisch ist nur belegt, wenn eine aktive Buchung an diesem Tisch sich zeitlich überschneidet
       const isOccupiedAtTime = activeForDate.some(
         (r) => r.tableNumber === t.number && doTimesOverlap(r.time, timeStr)
@@ -290,7 +374,7 @@ export default function SchlossArdeckApp() {
   const matchingFreeTables = useMemo(() => {
     if (availableSlots.length === 0) return [];
     return getFreeTablesForSlot(selectedDate, selectedTime, guests, preferredArea);
-  }, [reservations, selectedDate, selectedTime, preferredArea, guests, availableSlots, terraceOpen]);
+  }, [reservations, blockedTables, selectedDate, selectedTime, preferredArea, guests, availableSlots, terraceOpen]);
 
   // Verfügbarkeit pro Uhrzeit-Button berechnen (damit ausgebuchte Uhrzeiten direkt erkennbar sind)
   const slotAvailabilityMap = useMemo(() => {
@@ -299,7 +383,7 @@ export default function SchlossArdeckApp() {
       map[slot] = getFreeTablesForSlot(selectedDate, slot, guests, preferredArea).length;
     }
     return map;
-  }, [availableSlots, reservations, selectedDate, guests, preferredArea, terraceOpen]);
+  }, [availableSlots, reservations, blockedTables, selectedDate, guests, preferredArea, terraceOpen]);
 
   // Submit new reservation
   const handleCreateReservation = async (e) => {
@@ -443,19 +527,26 @@ export default function SchlossArdeckApp() {
     [terraceOpen]
   );
 
+  const blockedSetForAdminDate = useMemo(
+    () => new Set(blockedTables.filter((b) => b.date === adminDate).map((b) => b.tableNumber)),
+    [blockedTables, adminDate]
+  );
+
   const stats = useMemo(() => {
     const active = reservations.filter(
       (r) => r.date === adminDate && r.status !== 'cancelled'
     );
     const totalGuests = active.reduce((sum, r) => sum + r.guests, 0);
-    const totalCapacity = activeTables.reduce((sum, t) => sum + t.seats, 0);
-    const occupancy = totalCapacity > 0 ? Math.min(100, Math.round((totalGuests / totalCapacity) * 100)) : 0;
+    const availableSeats = activeTables
+      .filter((t) => !blockedSetForAdminDate.has(t.number))
+      .reduce((sum, t) => sum + t.seats, 0);
     return {
       count: active.length,
       guests: totalGuests,
-      occupancy,
+      availableSeats,
+      blockedCount: activeTables.filter((t) => blockedSetForAdminDate.has(t.number)).length,
     };
-  }, [reservations, adminDate, activeTables]);
+  }, [reservations, adminDate, activeTables, blockedSetForAdminDate]);
 
   return (
     <div className="min-h-screen bg-[#F7F6F2] text-[#1C1E1D] pb-24 sm:pb-12">
@@ -519,9 +610,17 @@ export default function SchlossArdeckApp() {
 
       {dbError && (
         <div className="max-w-6xl mx-auto px-4 pt-4">
-          <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-3.5 text-sm flex items-center gap-2.5">
-            <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
-            <span>{dbError}</span>
+          <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-3.5 text-sm flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+              <span>{dbError}</span>
+            </div>
+            <button
+              onClick={() => setDbError('')}
+              className="text-xs font-semibold underline shrink-0"
+            >
+              Ausblenden
+            </button>
           </div>
         </div>
       )}
@@ -1098,9 +1197,11 @@ export default function SchlossArdeckApp() {
               <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">{stats.guests}</p>
             </div>
             <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
-              <span className="text-xs text-[#646966] font-medium">Plätze (Gastraum)</span>
+              <span className="text-xs text-[#646966] font-medium">
+                Freie Kapazität {stats.blockedCount > 0 ? `(${stats.blockedCount} gesperrt)` : ''}
+              </span>
               <p className="text-2xl sm:text-3xl font-bold text-[#C5A059] mt-1">
-                {activeTables.reduce((sum, t) => sum + t.seats, 0)}
+                {stats.availableSeats} Pl.
               </p>
             </div>
           </div>
@@ -1109,10 +1210,13 @@ export default function SchlossArdeckApp() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Table Floor Plan */}
             <section className="lg:col-span-5 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-1">
                 <h2 className="font-serif text-lg font-bold text-[#1E2D24]">
                   Tischübersicht ({adminDate.split('-').reverse().join('.')})
                 </h2>
+                <p className="text-xs text-[#646966]">
+                  Tippen Sie auf einen Tisch, um ihn für diesen Tag zu sperren oder wieder freizugeben.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2.5">
@@ -1127,26 +1231,45 @@ export default function SchlossArdeckApp() {
                     )
                     .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time));
 
+                  const isManuallyBlocked = blockedSetForAdminDate.has(table.number);
                   const primaryBooking = tableBookings[0];
 
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={table.id}
-                      className={`p-3 rounded-xl border text-left transition ${
-                        primaryBooking
+                      onClick={() => toggleTableBlock(adminDate, table.number)}
+                      title={
+                        isManuallyBlocked
+                          ? 'Klicken, um Tisch wieder freizugeben'
+                          : 'Klicken, um Tisch für diesen Tag zu sperren'
+                      }
+                      className={`p-3 rounded-xl border text-left transition active:scale-[0.98] ${
+                        isManuallyBlocked
+                          ? 'bg-rose-50 border-rose-300 text-rose-950'
+                          : primaryBooking
                           ? primaryBooking.status === 'seated'
                             ? 'bg-amber-50 border-amber-300'
                             : 'bg-[#1E2D24] text-white border-[#1E2D24]'
-                          : 'bg-[#FAF9F6] border-[#E2DFD7]'
+                          : 'bg-[#FAF9F6] border-[#E2DFD7] hover:border-[#C5A059]'
                       }`}
                     >
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold">Tisch {table.number}</span>
-                        <span className={primaryBooking ? 'opacity-80' : 'text-[#646966]'}>
+                        <span className="font-bold flex items-center gap-1">
+                          {isManuallyBlocked && <Ban className="w-3.5 h-3.5 text-rose-600" />}
+                          Tisch {table.number}
+                        </span>
+                        <span className={primaryBooking && !isManuallyBlocked ? 'opacity-80' : 'text-[#646966]'}>
                           {table.seats} Pers.
                         </span>
                       </div>
-                      {tableBookings.length > 0 ? (
+
+                      {isManuallyBlocked ? (
+                        <div className="mt-2 flex items-center justify-between">
+                          <span className="text-xs font-semibold text-rose-700">Gesperrt</span>
+                          <span className="text-[10px] underline text-rose-600">Freigeben</span>
+                        </div>
+                      ) : tableBookings.length > 0 ? (
                         <div className="mt-2 space-y-1">
                           {tableBookings.map((b) => (
                             <div key={b.id} className="text-xs leading-tight">
@@ -1158,9 +1281,12 @@ export default function SchlossArdeckApp() {
                           ))}
                         </div>
                       ) : (
-                        <p className="mt-2 text-xs text-emerald-700 font-medium">Frei</p>
+                        <div className="mt-2 flex items-center justify-between">
+                          <span className="text-xs text-emerald-700 font-medium">Frei</span>
+                          <span className="text-[10px] text-[#646966]">Sperren</span>
+                        </div>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -1283,6 +1409,7 @@ export default function SchlossArdeckApp() {
         <WalkInModal
           defaultDate={adminDate}
           terraceOpen={terraceOpen}
+          blockedTables={blockedTables}
           onClose={() => setShowWalkInModal(false)}
           onSave={async (newItem) => {
             if (isSupabaseConfigured && supabase) {
@@ -1333,7 +1460,7 @@ export default function SchlossArdeckApp() {
   );
 }
 
-function WalkInModal({ defaultDate, terraceOpen, onClose, onSave }) {
+function WalkInModal({ defaultDate, terraceOpen, blockedTables, onClose, onSave }) {
   const [date, setDate] = useState(defaultDate);
   const [time, setTime] = useState('18:30');
   const [guests, setGuests] = useState(2);
@@ -1342,6 +1469,11 @@ function WalkInModal({ defaultDate, terraceOpen, onClose, onSave }) {
   const [guestName, setGuestName] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
   const [notes, setNotes] = useState('');
+
+  const blockedSet = useMemo(
+    () => new Set(blockedTables.filter((b) => b.date === date).map((b) => b.tableNumber)),
+    [blockedTables, date]
+  );
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -1427,7 +1559,7 @@ function WalkInModal({ defaultDate, terraceOpen, onClose, onSave }) {
               >
                 {TABLES.filter((t) => terraceOpen || t.area === 'Gastraum').map((t) => (
                   <option key={t.id} value={t.number}>
-                    Tisch {t.number} ({t.seats}P)
+                    Tisch {t.number} ({t.seats}P){blockedSet.has(t.number) ? ' · gesperrt' : ''}
                   </option>
                 ))}
               </select>
