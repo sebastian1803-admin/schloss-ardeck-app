@@ -120,7 +120,6 @@ function addDaysISO(dateStr, days) {
 }
 
 function getMonthRangeISO(monthStr) {
-  // monthStr format: 'YYYY-MM'
   if (!monthStr) return { start: '', end: '' };
   const [y, m] = monthStr.split('-').map(Number);
   const start = `${y}-${String(m).padStart(2, '0')}-01`;
@@ -696,7 +695,6 @@ export default function SchlossArdeckApp() {
     };
   }, [reservations, adminDate, activeTables, blockedSetForAdminDate]);
 
-  // Auswertungszeitraum für Wochen- oder Monatsstatistik
   const periodRange = useMemo(() => {
     if (statsPeriod === 'week') {
       const start = getMondayISO(statsAnchorDate || adminDate);
@@ -739,7 +737,6 @@ export default function SchlossArdeckApp() {
       .reduce((sum, r) => sum + Number(r.guests || 0), 0);
     const avgPartySize = valid.length > 0 ? (totalGuests / valid.length).toFixed(1) : '0.0';
 
-    // Gruppierung nach Datum für Tagesübersicht innerhalb des Zeitraums
     const byDateMap = new Map();
     for (const r of periodReservations) {
       if (!byDateMap.has(r.date)) {
@@ -770,7 +767,6 @@ export default function SchlossArdeckApp() {
       a.date.localeCompare(b.date)
     );
 
-    // Top-Uhrzeiten
     const timeMap = new Map();
     for (const r of valid) {
       const current = timeMap.get(r.time) || { time: r.time, bookings: 0, guests: 0 };
@@ -1438,7 +1434,6 @@ export default function SchlossArdeckApp() {
           {/* Top Bar */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
             <div className="flex flex-wrap items-center gap-2.5">
-              {/* Sub-Navigation: Tagesplan vs. Statistiken */}
               <div className="inline-flex rounded-xl bg-[#F7F6F2] p-1 border border-[#E2DFD7]">
                 <button
                   type="button"
@@ -1487,7 +1482,6 @@ export default function SchlossArdeckApp() {
                 Aktualisieren
               </button>
 
-              {/* Terrassen-Schalter für Saison / Winterpause */}
               <button
                 type="button"
                 onClick={toggleTerrace}
@@ -1529,9 +1523,8 @@ export default function SchlossArdeckApp() {
             </div>
           </div>
 
-                    {adminSubView === 'stats' ? (
+          {adminSubView === 'stats' ? (
             <section className="space-y-6">
-              {/* Filterleiste für Wochen- oder Monatsstatistik */}
               <div className="bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <div className="inline-flex rounded-xl bg-[#F7F6F2] p-1 border border-[#E2DFD7]">
@@ -1597,7 +1590,6 @@ export default function SchlossArdeckApp() {
                 </div>
               </div>
 
-              {/* Kennzahlen der gewählten Periode */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                 <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
                   <span className="text-xs text-[#646966] font-medium">Gäste gesamt</span>
@@ -1638,7 +1630,6 @@ export default function SchlossArdeckApp() {
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                {/* Tagesweise Aufschlüsselung */}
                 <div className="lg:col-span-8 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
                   <h3 className="font-serif text-lg font-bold text-[#1E2D24]">
                     Tagesübersicht ({periodRange.label})
@@ -1691,7 +1682,6 @@ export default function SchlossArdeckApp() {
                   )}
                 </div>
 
-                {/* Beliebteste Uhrzeiten */}
                 <div className="lg:col-span-4 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
                   <h3 className="font-serif text-lg font-bold text-[#1E2D24]">
                     Stärkste Uhrzeiten
@@ -1723,360 +1713,357 @@ export default function SchlossArdeckApp() {
             </section>
           ) : (
             <div className="space-y-6">
-            {/* KPI Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-              <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
-                <span className="text-xs text-[#646966] font-medium">Reservierungen</span>
-                <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">{stats.count}</p>
-                <span className="text-[11px] text-[#646966] block mt-0.5">
-                  Gesamt Gäste: {stats.guests}
-                </span>
-              </div>
-              <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
-                <span className="text-xs text-[#646966] font-medium">Noch erwartete Gäste</span>
-                <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">
-                  {stats.upcomingGuests}
-                </p>
-                <span className="text-[11px] text-[#646966] block mt-0.5">
-                  Noch nicht eingetroffen
-                </span>
-              </div>
-              <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
-                <span className="text-xs text-[#646966] font-medium">Bereits im Restaurant</span>
-                <p className="text-2xl sm:text-3xl font-bold text-emerald-700 mt-1">
-                  {stats.seatedGuests}
-                </p>
-                <span className="text-[11px] text-[#646966] block mt-0.5">
-                  Aktuell an den Tischen
-                </span>
-              </div>
-              <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
-                <span className="text-xs text-[#646966] font-medium">
-                  Freie Kapazität {stats.blockedCount > 0 ? `(${stats.blockedCount} gesperrt)` : ''}
-                </span>
-                <p className="text-2xl sm:text-3xl font-bold text-[#C5A059] mt-1">
-                  {stats.availableSeats} Pl.
-                </p>
-                <span className="text-[11px] text-[#646966] block mt-0.5">
-                  Sitzplätze gesamt
-                </span>
-              </div>
+          {/* KPI Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+              <span className="text-xs text-[#646966] font-medium">Reservierungen</span>
+              <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">{stats.count}</p>
+              <span className="text-[11px] text-[#646966] block mt-0.5">
+                Gesamt Gäste: {stats.guests}
+              </span>
             </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+              <span className="text-xs text-[#646966] font-medium">Noch erwartete Gäste</span>
+              <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">
+                {stats.upcomingGuests}
+              </p>
+              <span className="text-[11px] text-[#646966] block mt-0.5">
+                Noch nicht eingetroffen
+              </span>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+              <span className="text-xs text-[#646966] font-medium">Bereits im Restaurant</span>
+              <p className="text-2xl sm:text-3xl font-bold text-emerald-700 mt-1">
+                {stats.seatedGuests}
+              </p>
+              <span className="text-[11px] text-[#646966] block mt-0.5">
+                Aktuell an den Tischen
+              </span>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+              <span className="text-xs text-[#646966] font-medium">
+                Freie Kapazität {stats.blockedCount > 0 ? `(${stats.blockedCount} gesperrt)` : ''}
+              </span>
+              <p className="text-2xl sm:text-3xl font-bold text-[#C5A059] mt-1">
+                {stats.availableSeats} Pl.
+              </p>
+              <span className="text-[11px] text-[#646966] block mt-0.5">
+                Sitzplätze gesamt
+              </span>
+            </div>
+          </div>
 
-            {/* Split Layout: Floor Plan + Reservation List */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* Table Floor Plan */}
-              <section className="lg:col-span-5 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
-                <div className="flex flex-col gap-1">
-                  <h2 className="font-serif text-lg font-bold text-[#1E2D24]">
-                    Tischübersicht ({adminDate.split('-').reverse().join('.')})
-                  </h2>
-                  <p className="text-xs text-[#646966]">
-                    Tippen Sie auf einen Tisch, um ihn für diesen Tag zu sperren oder wieder freizugeben.
-                  </p>
+          {/* Split Layout: Floor Plan + Reservation List */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Table Floor Plan */}
+            <section className="lg:col-span-5 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
+              <div className="flex flex-col gap-1">
+                <h2 className="font-serif text-lg font-bold text-[#1E2D24]">
+                  Tischübersicht ({adminDate.split('-').reverse().join('.')})
+                </h2>
+                <p className="text-xs text-[#646966]">
+                  Tippen Sie auf einen Tisch, um ihn für diesen Tag zu sperren oder wieder freizugeben.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2.5">
+                {TABLES.filter((t) => terraceOpen || t.area === 'Gastraum').map((table) => {
+                  const tableBookings = reservations
+                    .filter(
+                      (r) =>
+                        r.date === adminDate &&
+                        r.tableNumber === table.number &&
+                        r.status !== 'cancelled' &&
+                        r.status !== 'completed'
+                    )
+                    .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time));
+
+                  const isManuallyBlocked = blockedSetForAdminDate.has(table.number);
+                  const primaryBooking = tableBookings[0];
+
+                  return (
+                    <button
+                      type="button"
+                      key={table.id}
+                      onClick={() => toggleTableBlock(adminDate, table.number)}
+                      title={
+                        isManuallyBlocked
+                          ? 'Klicken, um Tisch wieder freizugeben'
+                          : 'Klicken, um Tisch für diesen Tag zu sperren'
+                      }
+                      className={`p-3 rounded-xl border text-left transition active:scale-[0.98] ${
+                        isManuallyBlocked
+                          ? 'bg-rose-50 border-rose-300 text-rose-950'
+                          : primaryBooking
+                          ? primaryBooking.status === 'seated'
+                            ? 'bg-amber-50 border-amber-300'
+                            : 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                          : 'bg-[#FAF9F6] border-[#E2DFD7] hover:border-[#C5A059]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold flex items-center gap-1">
+                          {isManuallyBlocked && <Ban className="w-3.5 h-3.5 text-rose-600" />}
+                          Tisch {table.number}
+                        </span>
+                        <span className={primaryBooking && !isManuallyBlocked ? 'opacity-80' : 'text-[#646966]'}>
+                          {table.seats} Pers.
+                        </span>
+                      </div>
+
+                      {isManuallyBlocked ? (
+                        <div className="mt-2 flex items-center justify-between">
+                          <span className="text-xs font-semibold text-rose-700">Gesperrt</span>
+                          <span className="text-[10px] underline text-rose-600">Freigeben</span>
+                        </div>
+                      ) : tableBookings.length > 0 ? (
+                        <div className="mt-2 space-y-1">
+                          {tableBookings.map((b) => (
+                            <div key={b.id} className="text-xs leading-tight">
+                              <p className="font-semibold truncate">{b.guestName}</p>
+                              <p className="text-[11px] opacity-80">
+                                {b.time} Uhr · {b.guests} P.
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="mt-2 flex items-center justify-between">
+                          <span className="text-xs text-emerald-700 font-medium">Frei</span>
+                          <span className="text-[10px] text-[#646966]">Sperren</span>
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Reservations List */}
+            <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row gap-2.5 justify-between">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#646966] absolute left-3.5 top-3.5" />
+                  <input
+                    type="text"
+                    placeholder="Gast, Telefon oder Code suchen..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
+                  />
                 </div>
+                <div className="flex gap-1.5">
+                  {['Alle', 'Gastraum', 'Terrasse'].map((area) => (
+                    <button
+                      key={area}
+                      onClick={() => setAreaFilter(area)}
+                      className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                        areaFilter === area
+                          ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                          : 'bg-[#FAF9F6] text-[#646966] border-[#E2DFD7]'
+                      }`}
+                    >
+                      {area}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2.5">
-                  {TABLES.filter((t) => terraceOpen || t.area === 'Gastraum').map((table) => {
-                    const tableBookings = reservations
-                      .filter(
-                        (r) =>
-                          r.date === adminDate &&
-                          r.tableNumber === table.number &&
-                          r.status !== 'cancelled' &&
-                          r.status !== 'completed'
-                      )
-                      .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time));
-
-                    const isManuallyBlocked = blockedSetForAdminDate.has(table.number);
-                    const primaryBooking = tableBookings[0];
-
+              {dayReservations.length === 0 ? (
+                <div className="text-center py-10 text-sm text-[#646966]">
+                  Keine Reservierungen für diesen Tag vorhanden.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {dayReservations.map((res) => {
+                    const isCancelled = res.status === 'cancelled';
+                    const isCompleted = res.status === 'completed';
                     return (
-                      <button
-                        type="button"
-                        key={table.id}
-                        onClick={() => toggleTableBlock(adminDate, table.number)}
-                        title={
-                          isManuallyBlocked
-                            ? 'Klicken, um Tisch wieder freizugeben'
-                            : 'Klicken, um Tisch für diesen Tag zu sperren'
-                        }
-                        className={`p-3 rounded-xl border text-left transition active:scale-[0.98] ${
-                          isManuallyBlocked
-                            ? 'bg-rose-50 border-rose-300 text-rose-950'
-                            : primaryBooking
-                            ? primaryBooking.status === 'seated'
-                              ? 'bg-amber-50 border-amber-300'
-                              : 'bg-[#1E2D24] text-white border-[#1E2D24]'
-                            : 'bg-[#FAF9F6] border-[#E2DFD7] hover:border-[#C5A059]'
+                      <div
+                        key={res.id}
+                        className={`p-4 rounded-xl border transition ${
+                          isCancelled
+                            ? 'bg-rose-50/70 border-rose-300'
+                            : isCompleted
+                            ? 'bg-emerald-50/60 border-emerald-300'
+                            : 'bg-[#FAF9F6] border-[#E2DFD7]'
                         }`}
                       >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-bold flex items-center gap-1">
-                            {isManuallyBlocked && <Ban className="w-3.5 h-3.5 text-rose-600" />}
-                            Tisch {table.number}
-                          </span>
-                          <span className={primaryBooking && !isManuallyBlocked ? 'opacity-80' : 'text-[#646966]'}>
-                            {table.seats} Pers.
-                          </span>
-                        </div>
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`font-bold text-base ${
+                                  isCancelled
+                                    ? 'text-rose-900 line-through'
+                                    : isCompleted
+                                    ? 'text-emerald-950'
+                                    : 'text-[#1E2D24]'
+                                }`}
+                              >
+                                {res.time} Uhr
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md bg-white border text-xs font-mono font-semibold ${
+                                  isCancelled
+                                    ? 'border-rose-200 text-rose-800'
+                                    : isCompleted
+                                    ? 'border-emerald-200 text-emerald-900'
+                                    : 'border-[#E2DFD7]'
+                                }`}
+                              >
+                                {res.bookingCode}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-xs font-semibold ${
+                                  isCancelled
+                                    ? 'bg-rose-100/80 text-rose-800 line-through'
+                                    : isCompleted
+                                    ? 'bg-emerald-100/80 text-emerald-900'
+                                    : 'bg-[#EFECE4] text-[#1E2D24]'
+                                }`}
+                              >
+                                Tisch {res.tableNumber} ({res.area})
+                              </span>
+                              {isCancelled && (
+                                <span className="px-2.5 py-0.5 rounded-md bg-rose-600 text-white text-xs font-bold uppercase tracking-wide flex items-center gap-1">
+                                  <Ban className="w-3 h-3" />
+                                  Storniert
+                                </span>
+                              )}
+                              {isCompleted && (
+                                <span className="px-2.5 py-0.5 rounded-md bg-emerald-700 text-white text-xs font-bold uppercase tracking-wide flex items-center gap-1">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Abgeschlossen
+                                </span>
+                              )}
+                            </div>
+                            <p
+                              className={`font-semibold mt-1 ${
+                                isCancelled
+                                  ? 'text-rose-950 line-through'
+                                  : isCompleted
+                                  ? 'text-emerald-950'
+                                  : 'text-[#1C1E1D]'
+                              }`}
+                            >
+                              {res.guestName} · {res.guests} {res.guests === 1 ? 'Person' : 'Personen'}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-3 text-xs text-[#646966] mt-1">
+                              <a href={`tel:${res.guestPhone}`} className="flex items-center gap-1 hover:text-[#1E2D24] font-medium">
+                                <Phone className="w-3.5 h-3.5 text-[#C5A059]" />
+                                {res.guestPhone}
+                              </a>
+                              {res.notes && (
+                                <span className="italic text-amber-900 bg-amber-50 px-2 py-0.5 rounded">
+                                  „{res.notes}“
+                                </span>
+                              )}
+                            </div>
+                          </div>
 
-                        {isManuallyBlocked ? (
-                          <div className="mt-2 flex items-center justify-between">
-                            <span className="text-xs font-semibold text-rose-700">Gesperrt</span>
-                            <span className="text-[10px] underline text-rose-600">Freigeben</span>
+                          <div className="flex items-center gap-1.5">
+                            {res.status === 'confirmed' && (
+                              <button
+                                onClick={() => handleStatusChange(res.id, 'seated')}
+                                className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1"
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                                Eingetroffen
+                              </button>
+                            )}
+                            {res.status === 'seated' && (
+                              <button
+                                onClick={() => handleStatusChange(res.id, 'completed')}
+                                className="px-3 py-2 rounded-xl bg-[#1E2D24] text-white text-xs font-semibold"
+                              >
+                                Tisch frei geben
+                              </button>
+                            )}
+                            {!isCancelled && !isCompleted && (
+                              <button
+                                onClick={() => handleStatusChange(res.id, 'cancelled')}
+                                title="Stornieren"
+                                className="p-2 rounded-xl bg-white border border-[#E2DFD7] text-rose-700 hover:bg-rose-50"
+                              >
+                                <XCircle className="w-4 h-4" />
+                              </button>
+                            )}
+                            {(isCancelled || isCompleted) && (
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteReservation(res)}
+                                title="Endgültig aus Liste löschen"
+                                className={`px-2.5 py-2 rounded-xl bg-white border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                                  isCancelled
+                                    ? 'border-rose-300 text-rose-700 hover:bg-rose-100'
+                                    : 'border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                                }`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Löschen
+                              </button>
+                            )}
                           </div>
-                        ) : tableBookings.length > 0 ? (
-                          <div className="mt-2 space-y-1">
-                            {tableBookings.map((b) => (
-                              <div key={b.id} className="text-xs leading-tight">
-                                <p className="font-semibold truncate">{b.guestName}</p>
-                                <p className="text-[11px] opacity-80">
-                                  {b.time} Uhr · {b.guests} P.
-                                </p>
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="mt-2 flex items-center justify-between">
-                            <span className="text-xs text-emerald-700 font-medium">Frei</span>
-                            <span className="text-[10px] text-[#646966]">Sperren</span>
-                          </div>
-                        )}
-                      </button>
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
-              </section>
-
-              {/* Reservations List */}
-              <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
-                <div className="flex flex-col sm:flex-row gap-2.5 justify-between">
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-[#646966] absolute left-3.5 top-3.5" />
-                    <input
-                      type="text"
-                      placeholder="Gast, Telefon oder Code suchen..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
-                    />
-                  </div>
-                  <div className="flex gap-1.5">
-                    {['Alle', 'Gastraum', 'Terrasse'].map((area) => (
-                      <button
-                        key={area}
-                        onClick={() => setAreaFilter(area)}
-                        className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
-                          areaFilter === area
-                            ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
-                            : 'bg-[#FAF9F6] text-[#646966] border-[#E2DFD7]'
-                        }`}
-                      >
-                        {area}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {dayReservations.length === 0 ? (
-                  <div className="text-center py-10 text-sm text-[#646966]">
-                    Keine Reservierungen für diesen Tag vorhanden.
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {dayReservations.map((res) => {
-                      const isCancelled = res.status === 'cancelled';
-                      const isCompleted = res.status === 'completed';
-                      return (
-                        <div
-                          key={res.id}
-                          className={`p-4 rounded-xl border transition ${
-                            isCancelled
-                              ? 'bg-rose-50/70 border-rose-300'
-                              : isCompleted
-                              ? 'bg-emerald-50/60 border-emerald-300'
-                              : 'bg-[#FAF9F6] border-[#E2DFD7]'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span
-                                  className={`font-bold text-base ${
-                                    isCancelled
-                                      ? 'text-rose-900 line-through'
-                                      : isCompleted
-                                      ? 'text-emerald-950'
-                                      : 'text-[#1E2D24]'
-                                  }`}
-                                >
-                                  {res.time} Uhr
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded-md bg-white border text-xs font-mono font-semibold ${
-                                    isCancelled
-                                      ? 'border-rose-200 text-rose-800'
-                                      : isCompleted
-                                      ? 'border-emerald-200 text-emerald-900'
-                                      : 'border-[#E2DFD7]'
-                                  }`}
-                                >
-                                  {res.bookingCode}
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-xs font-semibold ${
-                                    isCancelled
-                                      ? 'bg-rose-100/80 text-rose-800 line-through'
-                                      : isCompleted
-                                      ? 'bg-emerald-100/80 text-emerald-900'
-                                      : 'bg-[#EFECE4] text-[#1E2D24]'
-                                  }`}
-                                >
-                                  Tisch {res.tableNumber} ({res.area})
-                                </span>
-                                {isCancelled && (
-                                  <span className="px-2.5 py-0.5 rounded-md bg-rose-600 text-white text-xs font-bold uppercase tracking-wide flex items-center gap-1">
-                                    <Ban className="w-3 h-3" />
-                                    Storniert
-                                  </span>
-                                )}
-                                {isCompleted && (
-                                  <span className="px-2.5 py-0.5 rounded-md bg-emerald-700 text-white text-xs font-bold uppercase tracking-wide flex items-center gap-1">
-                                    <CheckCircle2 className="w-3 h-3" />
-                                    Abgeschlossen
-                                  </span>
-                                )}
-                              </div>
-                              <p
-                                className={`font-semibold mt-1 ${
-                                  isCancelled
-                                    ? 'text-rose-950 line-through'
-                                    : isCompleted
-                                    ? 'text-emerald-950'
-                                    : 'text-[#1C1E1D]'
-                                }`}
-                              >
-                                {res.guestName} · {res.guests} {res.guests === 1 ? 'Person' : 'Personen'}
-                              </p>
-                              <div className="flex flex-wrap items-center gap-3 text-xs text-[#646966] mt-1">
-                                <a href={`tel:${res.guestPhone}`} className="flex items-center gap-1 hover:text-[#1E2D24] font-medium">
-                                  <Phone className="w-3.5 h-3.5 text-[#C5A059]" />
-                                  {res.guestPhone}
-                                </a>
-                                {res.notes && (
-                                  <span className="italic text-amber-900 bg-amber-50 px-2 py-0.5 rounded">
-                                    „{res.notes}“
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              {res.status === 'confirmed' && (
-                                <button
-                                  onClick={() => handleStatusChange(res.id, 'seated')}
-                                  className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1"
-                                >
-                                  <UserCheck className="w-3.5 h-3.5" />
-                                  Eingetroffen
-                                </button>
-                              )}
-                              {res.status === 'seated' && (
-                                <button
-                                  onClick={() => handleStatusChange(res.id, 'completed')}
-                                  className="px-3 py-2 rounded-xl bg-[#1E2D24] text-white text-xs font-semibold"
-                                >
-                                  Tisch frei geben
-                                </button>
-                              )}
-                              {!isCancelled && !isCompleted && (
-                                <button
-                                  onClick={() => handleStatusChange(res.id, 'cancelled')}
-                                  title="Stornieren"
-                                  className="p-2 rounded-xl bg-white border border-[#E2DFD7] text-rose-700 hover:bg-rose-50"
-                                >
-                                  <XCircle className="w-4 h-4" />
-                                </button>
-                              )}
-                              {(isCancelled || isCompleted) && (
-                                <button
-                                  type="button"
-                                  onClick={() => setPendingDeleteReservation(res)}
-                                  title="Endgültig aus Liste löschen"
-                                  className={`px-2.5 py-2 rounded-xl bg-white border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
-                                    isCancelled
-                                      ? 'border-rose-300 text-rose-700 hover:bg-rose-100'
-                                      : 'border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                                  }`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  Löschen
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            </div>
-          </main>
-        )}
-
-        {/* Sicherheitsabfrage vor dem endgültigen Löschen */}
-        {pendingDeleteReservation && (
-          <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-[#E2DFD7]">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
-                  <AlertCircle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-serif text-lg font-bold text-[#1E2D24]">
-                    Reservierung wirklich löschen?
-                  </h3>
-                  <p className="text-sm text-[#646966] mt-1">
-                    Sind Sie sicher, dass Sie die Reservierung von{' '}
-                    <strong className="text-[#1C1E1D]">{pendingDeleteReservation.guestName}</strong>{' '}
-                    ({pendingDeleteReservation.time} Uhr · Code{' '}
-                    <span className="font-mono">{pendingDeleteReservation.bookingCode}</span>) endgültig
-                    löschen möchten? Dieser Vorgang kann nicht rückgängig gemacht werden.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
-                  disabled={deletingId === pendingDeleteReservation.id}
-                  onClick={() => setPendingDeleteReservation(null)}
-                  className="px-4 py-2.5 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] border border-[#E2DFD7] text-sm font-semibold text-[#1C1E1D]"
-                >
-                  Abbrechen
-                </button>
-                <button
-                  type="button"
-                  disabled={deletingId === pendingDeleteReservation.id}
-                  onClick={() => executeDeleteReservation(pendingDeleteReservation)}
-                  className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold flex items-center gap-1.5"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  {deletingId === pendingDeleteReservation.id ? 'Löscht...' : 'Ja, endgültig löschen'}
-                </button>
-              </div>
-            </div>
+              )}
+            </section>
           </div>
-        )}
-
-            </div>
+                    </div>
           )}
         </main>
       )}
 
-{/* Walk-In / Phone Reservation Modal */}
+      {/* Sicherheitsabfrage vor dem endgültigen Löschen */}
+      {pendingDeleteReservation && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-[#E2DFD7]">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-serif text-lg font-bold text-[#1E2D24]">
+                  Reservierung wirklich löschen?
+                </h3>
+                <p className="text-sm text-[#646966] mt-1">
+                  Sind Sie sicher, dass Sie die Reservierung von{' '}
+                  <strong className="text-[#1C1E1D]">{pendingDeleteReservation.guestName}</strong>{' '}
+                  ({pendingDeleteReservation.time} Uhr · Code{' '}
+                  <span className="font-mono">{pendingDeleteReservation.bookingCode}</span>) endgültig
+                  löschen möchten? Dieser Vorgang kann nicht rückgängig gemacht werden.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deletingId === pendingDeleteReservation.id}
+                onClick={() => setPendingDeleteReservation(null)}
+                className="px-4 py-2.5 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] border border-[#E2DFD7] text-sm font-semibold text-[#1C1E1D]"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                disabled={deletingId === pendingDeleteReservation.id}
+                onClick={() => executeDeleteReservation(pendingDeleteReservation)}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold flex items-center gap-1.5"
+              >
+                <Trash2 className="w-4 h-4" />
+                {deletingId === pendingDeleteReservation.id ? 'Löscht...' : 'Ja, endgültig löschen'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Walk-In / Phone Reservation Modal */}
       {showWalkInModal && (
         <WalkInModal
           defaultDate={adminDate}
