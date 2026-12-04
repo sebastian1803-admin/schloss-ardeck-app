@@ -1,0 +1,1317 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Calendar,
+  Clock,
+  Users,
+  MapPin,
+  Phone,
+  Mail,
+  CheckCircle2,
+  XCircle,
+  Search,
+  Plus,
+  Lock,
+  Unlock,
+  UtensilsCrossed,
+  Sun,
+  Home,
+  Copy,
+  Check,
+  AlertCircle,
+  RefreshCw,
+  UserCheck,
+  Sparkles,
+  ChevronRight,
+  Delete,
+  ShieldCheck,
+  Database,
+} from 'lucide-react';
+import { supabase, isSupabaseConfigured } from './supabaseClient';
+
+const DASHBOARD_PIN = '2001';
+
+const TABLES = [
+  { id: 1, number: 1, name: 'Tisch 1 · Fenster', area: 'Gastraum', seats: 2 },
+  { id: 2, number: 2, name: 'Tisch 2 · Fenster', area: 'Gastraum', seats: 2 },
+  { id: 3, number: 3, name: 'Tisch 3 · Mitte', area: 'Gastraum', seats: 4 },
+  { id: 4, number: 4, name: 'Tisch 4 · Mitte', area: 'Gastraum', seats: 4 },
+  { id: 5, number: 5, name: 'Tisch 5 · Eckbank', area: 'Gastraum', seats: 6 },
+  { id: 6, number: 6, name: 'Tisch 6 · Tafel', area: 'Gastraum', seats: 8 },
+  { id: 7, number: 7, name: 'Tisch 7 · Schlossblick', area: 'Terrasse', seats: 4 },
+  { id: 8, number: 8, name: 'Tisch 8 · Weinlaube', area: 'Terrasse', seats: 4 },
+  { id: 9, number: 9, name: 'Tisch 9 · Sonnenschirm', area: 'Terrasse', seats: 6 },
+];
+
+// Echte Öffnungszeiten Restaurant Schloss Ardeck:
+// Di (2) & Mi (3) Ruhetag | Mo, Do, Fr, Sa: 17:00-23:00 | So: 11:30-14:00 & 17:00-22:00
+function getTimeSlotsForDate(dateStr) {
+  if (!dateStr) return [];
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const day = new Date(y, m - 1, d).getDay();
+  if (day === 2 || day === 3) return []; // Ruhetag
+  if (day === 0) {
+    return ['11:30', '12:00', '12:30', '13:00', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
+  }
+  return ['17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00', '21:30'];
+}
+
+function formatDateISO(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getNextOpenDate() {
+  const d = new Date();
+  for (let i = 0; i < 7; i++) {
+    const test = new Date(d);
+    test.setDate(d.getDate() + i);
+    if (test.getDay() !== 2 && test.getDay() !== 3) {
+      return formatDateISO(test);
+    }
+  }
+  return formatDateISO(d);
+}
+
+function generateBookingCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = 'SA-';
+  for (let i = 0; i < 4; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+}
+
+function mapFromDb(row) {
+  return {
+    id: row.id,
+    bookingCode: row.booking_code,
+    date: row.reservation_date,
+    time: row.reservation_time,
+    guests: row.guests,
+    area: row.area,
+    tableNumber: row.table_number,
+    guestName: row.guest_name,
+    guestPhone: row.guest_phone,
+    guestEmail: row.guest_email || '',
+    notes: row.notes || '',
+    status: row.status,
+  };
+}
+
+export default function SchlossArdeckApp() {
+  const [activeTab, setActiveTab] = useState('guest'); // 'guest' | 'admin'
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [pinDigits, setPinDigits] = useState(['', '', '', '']);
+  const [pinError, setPinError] = useState(false);
+  const pinRefs = [useRef(null), useRef(null), useRef(null), useRef(null)];
+
+  const [reservations, setReservations] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [dbError, setDbError] = useState('');
+
+  // Guest booking form state
+  const [selectedDate, setSelectedDate] = useState(getNextOpenDate);
+  const [selectedTime, setSelectedTime] = useState('18:30');
+  const [guests, setGuests] = useState(2);
+  const [preferredArea, setPreferredArea] = useState('Gastraum');
+  const [guestName, setGuestName] = useState('');
+  const [guestPhone, setGuestPhone] = useState('');
+  const [guestEmail, setGuestEmail] = useState('');
+  const [notes, setNotes] = useState('');
+  const [privacyAccepted, setPrivacyAccepted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmedBooking, setConfirmedBooking] = useState(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  // Admin dashboard state
+  const [adminDate, setAdminDate] = useState(getNextOpenDate);
+  const [areaFilter, setAreaFilter] = useState('Alle');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showWalkInModal, setShowWalkInModal] = useState(false);
+
+  // Quick date chips (next 10 days)
+  const dateChips = useMemo(() => {
+    const chips = [];
+    const today = new Date();
+    const weekdays = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+    for (let i = 0; i < 10; i++) {
+      const d = new Date(today);
+      d.setDate(today.getDate() + i);
+      const iso = formatDateISO(d);
+      const dayIdx = d.getDay();
+      chips.push({
+        iso,
+        label: i === 0 ? 'Heute' : i === 1 ? 'Morgen' : `${weekdays[dayIdx]}, ${d.getDate()}.${d.getMonth() + 1}.`,
+        isClosed: dayIdx === 2 || dayIdx === 3,
+      });
+    }
+    return chips;
+  }, []);
+
+  // Load reservations from Supabase
+  const fetchReservations = async () => {
+    if (!isSupabaseConfigured || !supabase) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setDbError('');
+    const { data, error } = await supabase
+      .from('reservations')
+      .select('*')
+      .order('reservation_date', { ascending: true })
+      .order('reservation_time', { ascending: true });
+
+    if (error) {
+      console.error('Supabase Fehler:', error);
+      setDbError('Verbindung zur Datenbank fehlgeschlagen. Bitte prüfen Sie die Supabase-Einstellungen.');
+    } else if (data) {
+      setReservations(data.map(mapFromDb));
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    fetchReservations();
+    if (!isSupabaseConfigured || !supabase) return;
+
+    // Live-Updates (Realtime) aktivieren, falls in Supabase eingeschaltet
+    const channel = supabase
+      .channel('reservations-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'reservations' },
+        () => {
+          fetchReservations();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  // Update valid time slots when guest date changes
+  const availableSlots = useMemo(() => getTimeSlotsForDate(selectedDate), [selectedDate]);
+  useEffect(() => {
+    if (availableSlots.length > 0 && !availableSlots.includes(selectedTime)) {
+      setSelectedTime(availableSlots.includes('18:30') ? '18:30' : availableSlots[0]);
+    }
+  }, [availableSlots, selectedTime]);
+
+  // Check free tables for chosen date, time, guests, area
+  const matchingFreeTables = useMemo(() => {
+    if (availableSlots.length === 0) return [];
+    const activeForDate = reservations.filter(
+      (r) => r.date === selectedDate && r.status !== 'cancelled' && r.status !== 'completed'
+    );
+    return TABLES.filter((t) => {
+      if (t.area !== preferredArea) return false;
+      if (t.seats < guests) return false;
+      const isOccupied = activeForDate.some((r) => r.tableNumber === t.number);
+      return !isOccupied;
+    }).sort((a, b) => a.seats - b.seats);
+  }, [reservations, selectedDate, preferredArea, guests, availableSlots]);
+
+  // Submit new reservation
+  const handleCreateReservation = async (e) => {
+    e.preventDefault();
+    if (!guestName.trim() || !guestPhone.trim() || !privacyAccepted) return;
+    if (matchingFreeTables.length === 0) return;
+
+    setSubmitting(true);
+    setDbError('');
+    const assignedTable = matchingFreeTables[0];
+    const bookingCode = generateBookingCode();
+
+    const payload = {
+      booking_code: bookingCode,
+      reservation_date: selectedDate,
+      reservation_time: selectedTime,
+      guests: Number(guests),
+      area: preferredArea,
+      table_number: assignedTable.number,
+      guest_name: guestName.trim(),
+      guest_phone: guestPhone.trim(),
+      guest_email: guestEmail.trim() || null,
+      notes: notes.trim() || null,
+      status: 'confirmed',
+    };
+
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase
+        .from('reservations')
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error) {
+        console.error('Insert Fehler:', error);
+        setDbError('Reservierung konnte nicht gespeichert werden. Bitte rufen Sie uns kurz unter 0 67 25 - 42 44 an.');
+        setSubmitting(false);
+        return;
+      }
+      const mapped = mapFromDb(data);
+      setReservations((prev) => [...prev, mapped]);
+      setConfirmedBooking(mapped);
+    } else {
+      const fallback = mapFromDb({ id: crypto.randomUUID(), ...payload });
+      setReservations((prev) => [...prev, fallback]);
+      setConfirmedBooking(fallback);
+    }
+
+    setGuestName('');
+    setGuestPhone('');
+    setGuestEmail('');
+    setNotes('');
+    setPrivacyAccepted(false);
+    setSubmitting(false);
+  };
+
+  // Update status in Supabase
+  const handleStatusChange = async (id, newStatus) => {
+    setReservations((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, status: newStatus } : r))
+    );
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('reservations')
+        .update({ status: newStatus })
+        .eq('id', id);
+      if (error) {
+        console.error('Status Update Fehler:', error);
+        fetchReservations();
+      }
+    }
+  };
+
+  // PIN Pad Logic
+  const handlePinInput = (digit) => {
+    setPinError(false);
+    const nextIdx = pinDigits.findIndex((d) => d === '');
+    if (nextIdx === -1) return;
+    const updated = [...pinDigits];
+    updated[nextIdx] = digit;
+    setPinDigits(updated);
+
+    if (nextIdx === 3) {
+      const entered = updated.join('');
+      if (entered === DASHBOARD_PIN) {
+        setTimeout(() => {
+          setIsUnlocked(true);
+          setPinDigits(['', '', '', '']);
+        }, 120);
+      } else {
+        setPinError(true);
+        setTimeout(() => {
+          setPinDigits(['', '', '', '']);
+          setPinError(false);
+        }, 650);
+      }
+    }
+  };
+
+  const handlePinBackspace = () => {
+    setPinError(false);
+    const lastFilled = [...pinDigits].reverse().findIndex((d) => d !== '');
+    if (lastFilled === -1) return;
+    const idx = 3 - lastFilled;
+    const updated = [...pinDigits];
+    updated[idx] = '';
+    setPinDigits(updated);
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'admin' || isUnlocked) return;
+    const onKeyDown = (e) => {
+      if (e.key >= '0' && e.key <= '9') {
+        handlePinInput(e.key);
+      } else if (e.key === 'Backspace') {
+        handlePinBackspace();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  // Admin filtered reservations
+  const dayReservations = useMemo(() => {
+    return reservations
+      .filter((r) => r.date === adminDate)
+      .filter((r) => (areaFilter === 'Alle' ? true : r.area === areaFilter))
+      .filter((r) => {
+        if (!searchQuery.trim()) return true;
+        const q = searchQuery.toLowerCase();
+        return (
+          r.guestName.toLowerCase().includes(q) ||
+          r.bookingCode.toLowerCase().includes(q) ||
+          r.guestPhone.toLowerCase().includes(q)
+        );
+      });
+  }, [reservations, adminDate, areaFilter, searchQuery]);
+
+  const stats = useMemo(() => {
+    const active = reservations.filter(
+      (r) => r.date === adminDate && r.status !== 'cancelled'
+    );
+    const totalGuests = active.reduce((sum, r) => sum + r.guests, 0);
+    const totalCapacity = TABLES.reduce((sum, t) => sum + t.seats, 0);
+    const occupancy = Math.min(100, Math.round((totalGuests / totalCapacity) * 100));
+    return {
+      count: active.length,
+      guests: totalGuests,
+      occupancy,
+    };
+  }, [reservations, adminDate]);
+
+  return (
+    <div className="min-h-screen bg-[#F7F6F2] text-[#1C1E1D] pb-24 sm:pb-12">
+      {/* Top Header */}
+      <header className="bg-[#1E2D24] text-white border-b-2 border-[#C5A059] sticky top-0 z-30 shadow-md">
+        <div className="max-w-6xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#C5A059]/15 border border-[#C5A059] flex items-center justify-center font-serif font-bold text-[#C5A059] text-lg shrink-0">
+              SA
+            </div>
+            <div>
+              <h1 className="font-serif text-lg sm:text-xl font-bold tracking-wide leading-tight">
+                Restaurant Schloss Ardeck
+              </h1>
+              <p className="text-xs text-[#D6D3C9] flex items-center gap-1.5">
+                <MapPin className="w-3 h-3 text-[#C5A059]" />
+                Schlossgasse 16 · Gau-Algesheim
+              </p>
+            </div>
+          </div>
+
+          {/* Desktop Navigation Tabs */}
+          <nav className="hidden sm:flex items-center bg-[#152019] p-1 rounded-xl border border-white/10">
+            <button
+              onClick={() => setActiveTab('guest')}
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
+                activeTab === 'guest'
+                  ? 'bg-[#C5A059] text-[#1E2D24] font-semibold shadow-sm'
+                  : 'text-[#D6D3C9] hover:text-white'
+              }`}
+            >
+              <UtensilsCrossed className="w-4 h-4" />
+              Tisch reservieren
+            </button>
+            <button
+              onClick={() => setActiveTab('admin')}
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
+                activeTab === 'admin'
+                  ? 'bg-[#C5A059] text-[#1E2D24] font-semibold shadow-sm'
+                  : 'text-[#D6D3C9] hover:text-white'
+              }`}
+            >
+              {isUnlocked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+              Restaurant-Übersicht
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {/* Supabase Setup Warning Banner (only shown if env vars are missing) */}
+      {!isSupabaseConfigured && (
+        <div className="max-w-6xl mx-auto px-4 pt-4">
+          <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-3.5 text-xs sm:text-sm flex items-start gap-2.5">
+            <Database className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <strong>Hinweis zur Datenbank:</strong> Es sind noch keine Supabase-Zugangsdaten hinterlegt (<code>VITE_SUPABASE_URL</code> & <code>VITE_SUPABASE_ANON_KEY</code>). Hinterlegen Sie diese in Vercel unter <em>Environment Variables</em>, damit Reservierungen dauerhaft gespeichert werden.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {dbError && (
+        <div className="max-w-6xl mx-auto px-4 pt-4">
+          <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-3.5 text-sm flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+            <span>{dbError}</span>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 1: GUEST RESERVATION                                             */}
+      {/* ===================================================================== */}
+      {activeTab === 'guest' && (
+        <main className="max-w-6xl mx-auto px-4 py-6 sm:py-8">
+          {confirmedBooking ? (
+            <div className="max-w-lg mx-auto bg-white rounded-2xl shadow-lg border border-[#E2DFD7] overflow-hidden">
+              <div className="bg-[#1E2D24] text-white p-6 text-center border-b-2 border-[#C5A059]">
+                <div className="w-14 h-14 rounded-full bg-[#C5A059]/20 border border-[#C5A059] flex items-center justify-center mx-auto mb-3">
+                  <CheckCircle2 className="w-8 h-8 text-[#C5A059]" />
+                </div>
+                <h2 className="font-serif text-2xl font-bold">Tisch erfolgreich reserviert!</h2>
+                <p className="text-sm text-[#D6D3C9] mt-1">
+                  Wir freuen uns auf Ihren Besuch, {confirmedBooking.guestName}.
+                </p>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <div className="bg-[#F7F6F2] rounded-xl p-4 border border-[#E2DFD7] flex items-center justify-between">
+                  <div>
+                    <p className="text-xs uppercase tracking-wider text-[#646966] font-semibold">
+                      Ihr Buchungscode
+                    </p>
+                    <p className="text-2xl font-mono font-bold text-[#1E2D24] tracking-wider">
+                      {confirmedBooking.bookingCode}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(confirmedBooking.bookingCode);
+                      setCopiedCode(true);
+                      setTimeout(() => setCopiedCode(false), 2000);
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-white border border-[#E2DFD7] hover:border-[#C5A059] text-sm font-medium flex items-center gap-1.5 transition"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-700" />
+                        Kopiert
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4 text-[#646966]" />
+                        Kopieren
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  <div className="bg-[#FAF9F6] p-3.5 rounded-xl border border-[#EAE7DF]">
+                    <span className="text-xs text-[#646966] block">Datum & Uhrzeit</span>
+                    <strong className="text-[#1C1E1D]">
+                      {confirmedBooking.date.split('-').reverse().join('.')} · {confirmedBooking.time} Uhr
+                    </strong>
+                  </div>
+                  <div className="bg-[#FAF9F6] p-3.5 rounded-xl border border-[#EAE7DF]">
+                    <span className="text-xs text-[#646966] block">Gäste & Bereich</span>
+                    <strong className="text-[#1C1E1D]">
+                      {confirmedBooking.guests} {confirmedBooking.guests === 1 ? 'Person' : 'Personen'} · {confirmedBooking.area}
+                    </strong>
+                  </div>
+                </div>
+
+                <p className="text-xs text-[#646966] text-center pt-1">
+                  Bei Änderungswünschen erreichen Sie uns telefonisch unter{' '}
+                  <a href="tel:067254244" className="font-semibold text-[#1E2D24] underline">
+                    0 67 25 - 42 44
+                  </a>
+                  .
+                </p>
+
+                <button
+                  onClick={() => setConfirmedBooking(null)}
+                  className="w-full py-3.5 rounded-xl bg-[#1E2D24] text-white font-semibold hover:bg-[#273B2F] transition"
+                >
+                  Weitere Reservierung vornehmen
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Left Booking Form */}
+              <form
+                onSubmit={handleCreateReservation}
+                className="lg:col-span-7 bg-white rounded-2xl shadow-sm border border-[#E2DFD7] p-5 sm:p-7 space-y-6"
+              >
+                <div>
+                  <span className="text-xs font-bold uppercase tracking-widest text-[#C5A059]">
+                    Online-Reservierung
+                  </span>
+                  <h2 className="font-serif text-2xl font-bold text-[#1E2D24] mt-0.5">
+                    Ihren Tisch im Schloss Ardeck sichern
+                  </h2>
+                </div>
+
+                {/* 1. Datum */}
+                <div className="space-y-2.5">
+                  <label className="text-sm font-semibold text-[#1E2D24] flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-[#C5A059]" />
+                    1. Datum wählen
+                  </label>
+                  <div className="flex gap-2 overflow-x-auto pb-1.5 -mx-1 px-1">
+                    {dateChips.map((chip) => (
+                      <button
+                        type="button"
+                        key={chip.iso}
+                        onClick={() => setSelectedDate(chip.iso)}
+                        className={`px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap border transition shrink-0 ${
+                          selectedDate === chip.iso
+                            ? 'bg-[#1E2D24] text-white border-[#1E2D24] shadow-sm'
+                            : chip.isClosed
+                            ? 'bg-stone-100 text-stone-400 border-stone-200'
+                            : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+                        }`}
+                      >
+                        {chip.label}
+                        {chip.isClosed && <span className="block text-[10px]">Ruhetag</span>}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="date"
+                    value={selectedDate}
+                    min={formatDateISO(new Date())}
+                    onChange={(e) => setSelectedDate(e.target.value)}
+                    className="w-full sm:w-auto px-3.5 py-2.5 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
+                  />
+                </div>
+
+                {/* 2. Personen & Bereich */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-[#1E2D24] flex items-center gap-2">
+                      <Users className="w-4 h-4 text-[#C5A059]" />
+                      2. Personenanzahl
+                    </label>
+                    <div className="grid grid-cols-4 gap-2">
+                      {[1, 2, 3, 4, 5, 6, 7, 8].map((num) => (
+                        <button
+                          type="button"
+                          key={num}
+                          onClick={() => setGuests(num)}
+                          className={`py-2.5 rounded-xl text-sm font-semibold border transition ${
+                            guests === num
+                              ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                              : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+                          }`}
+                        >
+                          {num}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-[#1E2D24] flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-[#C5A059]" />
+                      3. Wunschbereich
+                    </label>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreferredArea('Gastraum')}
+                        className={`p-3 rounded-xl border text-left transition flex flex-col gap-1 ${
+                          preferredArea === 'Gastraum'
+                            ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                            : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+                        }`}
+                      >
+                        <Home className="w-4 h-4 text-[#C5A059]" />
+                        <span className="text-sm font-semibold">Gastraum</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreferredArea('Terrasse')}
+                        className={`p-3 rounded-xl border text-left transition flex flex-col gap-1 ${
+                          preferredArea === 'Terrasse'
+                            ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                            : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+                        }`}
+                      >
+                        <Sun className="w-4 h-4 text-[#C5A059]" />
+                        <span className="text-sm font-semibold">Terrasse</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Uhrzeit */}
+                <div className="space-y-2">
+                  <label className="text-sm font-semibold text-[#1E2D24] flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-[#C5A059]" />
+                    4. Uhrzeit wählen
+                  </label>
+                  {availableSlots.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+                      Dienstag und Mittwoch sind unsere Ruhetage. Bitte wählen Sie einen anderen Tag.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                      {availableSlots.map((slot) => (
+                        <button
+                          type="button"
+                          key={slot}
+                          onClick={() => setSelectedTime(slot)}
+                          className={`py-2.5 rounded-xl text-sm font-medium border transition ${
+                            selectedTime === slot
+                              ? 'bg-[#C5A059] text-[#1E2D24] font-bold border-[#C5A059]'
+                              : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+                          }`}
+                        >
+                          {slot}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Kontaktdaten */}
+                <div className="space-y-3 pt-2 border-t border-[#EAE7DF]">
+                  <label className="text-sm font-semibold text-[#1E2D24] block">
+                    5. Ihre Kontaktdaten
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Vor- und Nachname *"
+                      value={guestName}
+                      onChange={(e) => setGuestName(e.target.value)}
+                      className="px-3.5 py-3 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
+                    />
+                    <input
+                      type="tel"
+                      required
+                      placeholder="Telefonnummer für Rückfragen *"
+                      value={guestPhone}
+                      onChange={(e) => setGuestPhone(e.target.value)}
+                      className="px-3.5 py-3 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
+                    />
+                  </div>
+                  <input
+                    type="email"
+                    placeholder="E-Mail-Adresse (optional)"
+                    value={guestEmail}
+                    onChange={(e) => setGuestEmail(e.target.value)}
+                    className="w-full px-3.5 py-3 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
+                  />
+                  <textarea
+                    rows={2}
+                    placeholder="Besondere Wünsche (z. B. Kinderstuhl, Geburtstag, Allergien)..."
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="w-full px-3.5 py-3 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
+                  />
+                </div>
+
+                {/* DSGVO Checkbox */}
+                <label className="flex items-start gap-3 text-xs text-[#646966] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    required
+                    checked={privacyAccepted}
+                    onChange={(e) => setPrivacyAccepted(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#1E2D24] rounded"
+                  />
+                  <span>
+                    Ich stimme zu, dass meine Angaben zur Bearbeitung der Tischreservierung im Restaurant Schloss Ardeck gespeichert und verarbeitet werden. Weitere Informationen finden Sie in unserer{' '}
+                    <a
+                      href="https://restaurant-schloss-ardeck.de/datenschutz"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline text-[#1E2D24] font-medium"
+                    >
+                      Datenschutzerklärung
+                    </a>
+                    .
+                  </span>
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={submitting || availableSlots.length === 0 || matchingFreeTables.length === 0}
+                  className="w-full py-4 rounded-xl bg-[#1E2D24] text-white font-semibold text-base hover:bg-[#293D31] disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center justify-center gap-2 shadow-sm"
+                >
+                  {submitting ? 'Reservierung wird gespeichert...' : 'Verbindlich Tisch reservieren'}
+                  <ChevronRight className="w-5 h-5 text-[#C5A059]" />
+                </button>
+              </form>
+
+              {/* Right Live Availability & Restaurant Info Card */}
+              <aside className="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
+                <div className="bg-white rounded-2xl shadow-sm border border-[#E2DFD7] p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#C5A059]">
+                      Live-Verfügbarkeit
+                    </span>
+                    {loading && <RefreshCw className="w-4 h-4 animate-spin text-[#646966]" />}
+                  </div>
+
+                  {availableSlots.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-stone-100 text-stone-700 text-sm">
+                      Am gewählten Tag ist Ruhetag (Dienstag & Mittwoch geschlossen).
+                    </div>
+                  ) : matchingFreeTables.length > 0 ? (
+                    <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                      <div className="text-sm">
+                        <strong>Tisch verfügbar!</strong>
+                        <p className="text-emerald-800 mt-0.5">
+                          Für {guests} {guests === 1 ? 'Person' : 'Personen'} im Bereich <strong>{preferredArea}</strong> am{' '}
+                          {selectedDate.split('-').reverse().join('.')} um {selectedTime} Uhr sind noch{' '}
+                          {matchingFreeTables.length} {matchingFreeTables.length === 1 ? 'Tisch' : 'Tische'} frei.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-950 flex items-start gap-3">
+                      <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+                      <div className="text-sm">
+                        <strong>Keine Online-Kapazität frei</strong>
+                        <p className="text-rose-800 mt-0.5">
+                          Im Bereich <strong>{preferredArea}</strong> ist für {guests} Personen online nichts mehr frei. Wechseln Sie ggf. den Bereich oder rufen Sie uns direkt an:{' '}
+                          <a href="tel:067254244" className="font-bold underline">
+                            0 67 25 - 42 44
+                          </a>
+                          .
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="border-t border-[#EAE7DF] pt-4 space-y-2.5 text-sm">
+                    <h3 className="font-serif font-bold text-base text-[#1E2D24]">
+                      Öffnungszeiten
+                    </h3>
+                    <div className="flex justify-between text-[#646966]">
+                      <span>Mo, Do, Fr, Sa</span>
+                      <span className="font-medium text-[#1C1E1D]">17:00 – 23:00 Uhr</span>
+                    </div>
+                    <div className="flex justify-between text-[#646966]">
+                      <span>Sonntag</span>
+                      <span className="font-medium text-[#1C1E1D]">11:30 – 14:00 & 17:00 – 22:00 Uhr</span>
+                    </div>
+                    <div className="flex justify-between text-[#646966]">
+                      <span>Dienstag & Mittwoch</span>
+                      <span className="font-medium text-rose-700">Ruhetag</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Legal Footer Card */}
+                <div className="bg-[#1E2D24] text-[#D6D3C9] rounded-2xl p-5 text-xs space-y-2">
+                  <p className="font-serif text-sm font-bold text-white">
+                    Restaurant Schloss Ardeck
+                  </p>
+                  <p>Inhaber: Roland & Petra Scholl · Schlossgasse 16 · 55435 Gau-Algesheim</p>
+                  <div className="flex flex-wrap gap-4 pt-1 text-[#C5A059]">
+                    <a href="tel:067254244" className="hover:underline flex items-center gap-1">
+                      <Phone className="w-3.5 h-3.5" /> 0 67 25 - 42 44
+                    </a>
+                    <a href="mailto:rp.scholl@googlemail.com" className="hover:underline flex items-center gap-1">
+                      <Mail className="w-3.5 h-3.5" /> E-Mail
+                    </a>
+                    <a href="https://restaurant-schloss-ardeck.de/impressum" target="_blank" rel="noreferrer" className="hover:underline">
+                      Impressum
+                    </a>
+                    <a href="https://restaurant-schloss-ardeck.de/datenschutz" target="_blank" rel="noreferrer" className="hover:underline">
+                      Datenschutz
+                    </a>
+                  </div>
+                </div>
+              </aside>
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 2: PIN LOCK SCREEN                                               */}
+      {/* ===================================================================== */}
+      {activeTab === 'admin' && !isUnlocked && (
+        <main className="max-w-md mx-auto px-4 py-10">
+          <div
+            className={`bg-white rounded-2xl shadow-lg border border-[#E2DFD7] p-6 sm:p-8 text-center ${
+              pinError ? 'animate-shake border-rose-400' : ''
+            }`}
+          >
+            <div className="w-14 h-14 rounded-2xl bg-[#1E2D24] text-[#C5A059] flex items-center justify-center mx-auto mb-4 shadow-sm">
+              <ShieldCheck className="w-7 h-7" />
+            </div>
+            <h2 className="font-serif text-2xl font-bold text-[#1E2D24]">
+              Restaurant-Bereich
+            </h2>
+            <p className="text-sm text-[#646966] mt-1">
+              Bitte geben Sie den 4-stelligen Personal-PIN ein.
+            </p>
+
+            {/* 4 PIN Boxes */}
+            <div className="flex justify-center gap-3 my-6">
+              {pinDigits.map((digit, idx) => (
+                <input
+                  key={idx}
+                  ref={pinRefs[idx]}
+                  type="password"
+                  readOnly
+                  inputMode="none"
+                  value={digit ? '•' : ''}
+                  aria-label={`PIN Ziffer ${idx + 1}`}
+                  className={`w-13 h-14 sm:w-14 sm:h-16 text-center text-2xl font-bold rounded-xl border-2 bg-[#FAF9F6] focus:outline-none ${
+                    pinError
+                      ? 'border-rose-500 text-rose-600 bg-rose-50'
+                      : digit
+                      ? 'border-[#C5A059] text-[#1E2D24]'
+                      : 'border-[#E2DFD7]'
+                  }`}
+                />
+              ))}
+            </div>
+
+            {pinError && (
+              <p className="text-xs font-semibold text-rose-600 mb-4">
+                Falscher PIN. Bitte erneut versuchen.
+              </p>
+            )}
+
+            {/* Touch Numpad */}
+            <div className="grid grid-cols-3 gap-2.5 max-w-[270px] mx-auto">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((num) => (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => handlePinInput(num)}
+                  className="h-14 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] active:scale-95 text-xl font-bold text-[#1E2D24] border border-[#E2DFD7] transition"
+                >
+                  {num}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setPinDigits(['', '', '', '']);
+                  setPinError(false);
+                }}
+                className="h-14 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] text-xs font-semibold text-[#646966] border border-[#E2DFD7] transition"
+              >
+                Löschen
+              </button>
+              <button
+                type="button"
+                onClick={() => handlePinInput('0')}
+                className="h-14 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] active:scale-95 text-xl font-bold text-[#1E2D24] border border-[#E2DFD7] transition"
+              >
+                0
+              </button>
+              <button
+                type="button"
+                onClick={handlePinBackspace}
+                aria-label="Zurück"
+                className="h-14 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] flex items-center justify-center text-[#1E2D24] border border-[#E2DFD7] transition"
+              >
+                <Delete className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        </main>
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 3: RESTAURANT ADMIN DASHBOARD                                    */}
+      {/* ===================================================================== */}
+      {activeTab === 'admin' && isUnlocked && (
+        <main className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+          {/* Top Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                type="date"
+                value={adminDate}
+                onChange={(e) => setAdminDate(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base font-semibold text-[#1E2D24]"
+              />
+              <button
+                onClick={fetchReservations}
+                className="px-3.5 py-2 rounded-xl bg-[#F7F6F2] hover:bg-[#EFECE4] border border-[#E2DFD7] text-sm font-medium flex items-center gap-1.5 transition"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                Aktualisieren
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <button
+                onClick={() => setShowWalkInModal(true)}
+                className="px-4 py-2.5 rounded-xl bg-[#1E2D24] text-white text-sm font-semibold hover:bg-[#293D31] flex items-center gap-1.5 transition"
+              >
+                <Plus className="w-4 h-4 text-[#C5A059]" />
+                Telefon / Walk-in
+              </button>
+              <button
+                onClick={() => setIsUnlocked(false)}
+                className="px-3.5 py-2.5 rounded-xl bg-rose-50 text-rose-800 border border-rose-200 text-sm font-medium hover:bg-rose-100 flex items-center gap-1.5 transition"
+              >
+                <Lock className="w-4 h-4" />
+                Sperren
+              </button>
+            </div>
+          </div>
+
+          {/* KPI Cards */}
+          <div className="grid grid-cols-3 gap-3 sm:gap-4">
+            <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+              <span className="text-xs text-[#646966] font-medium">Reservierungen</span>
+              <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">{stats.count}</p>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+              <span className="text-xs text-[#646966] font-medium">Erwartete Gäste</span>
+              <p className="text-2xl sm:text-3xl font-bold text-[#1E2D24] mt-1">{stats.guests}</p>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
+              <span className="text-xs text-[#646966] font-medium">Auslastung</span>
+              <p className="text-2xl sm:text-3xl font-bold text-[#C5A059] mt-1">{stats.occupancy}%</p>
+            </div>
+          </div>
+
+          {/* Split Layout: Floor Plan + Reservation List */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Table Floor Plan */}
+            <section className="lg:col-span-5 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-serif text-lg font-bold text-[#1E2D24]">
+                  Tischübersicht ({adminDate.split('-').reverse().join('.')})
+                </h2>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2.5">
+                {TABLES.map((table) => {
+                  const booking = reservations.find(
+                    (r) =>
+                      r.date === adminDate &&
+                      r.tableNumber === table.number &&
+                      r.status !== 'cancelled' &&
+                      r.status !== 'completed'
+                  );
+                  return (
+                    <div
+                      key={table.id}
+                      className={`p-3 rounded-xl border text-left transition ${
+                        booking
+                          ? booking.status === 'seated'
+                            ? 'bg-amber-50 border-amber-300'
+                            : 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                          : 'bg-[#FAF9F6] border-[#E2DFD7]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold">Tisch {table.number}</span>
+                        <span className={booking ? 'opacity-80' : 'text-[#646966]'}>
+                          {table.seats} Pl. · {table.area === 'Terrasse' ? 'Terr.' : 'Innen'}
+                        </span>
+                      </div>
+                      {booking ? (
+                        <div className="mt-2">
+                          <p className="text-xs font-semibold truncate">{booking.guestName}</p>
+                          <p className="text-[11px] opacity-80">
+                            {booking.time} Uhr · {booking.guests} Pers.
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="mt-2 text-xs text-emerald-700 font-medium">Frei</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Reservations List */}
+            <section className="lg:col-span-7 bg-white rounded-2xl border border-[#E2DFD7] p-5 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row gap-2.5 justify-between">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#646966] absolute left-3.5 top-3.5" />
+                  <input
+                    type="text"
+                    placeholder="Gast, Telefon oder Code suchen..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
+                  />
+                </div>
+                <div className="flex gap-1.5">
+                  {['Alle', 'Gastraum', 'Terrasse'].map((area) => (
+                    <button
+                      key={area}
+                      onClick={() => setAreaFilter(area)}
+                      className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                        areaFilter === area
+                          ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                          : 'bg-[#FAF9F6] text-[#646966] border-[#E2DFD7]'
+                      }`}
+                    >
+                      {area}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {dayReservations.length === 0 ? (
+                <div className="text-center py-10 text-sm text-[#646966]">
+                  Keine Reservierungen für diesen Tag vorhanden.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {dayReservations.map((res) => (
+                    <div
+                      key={res.id}
+                      className={`p-4 rounded-xl border transition ${
+                        res.status === 'cancelled'
+                          ? 'bg-stone-50 border-stone-200 opacity-60'
+                          : 'bg-[#FAF9F6] border-[#E2DFD7]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-[#1E2D24] text-base">
+                              {res.time} Uhr
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-white border border-[#E2DFD7] text-xs font-mono font-semibold">
+                              {res.bookingCode}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-[#EFECE4] text-[#1E2D24] text-xs font-semibold">
+                              Tisch {res.tableNumber} ({res.area})
+                            </span>
+                          </div>
+                          <p className="font-semibold text-[#1C1E1D] mt-1">
+                            {res.guestName} · {res.guests} {res.guests === 1 ? 'Person' : 'Personen'}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-[#646966] mt-1">
+                            <a href={`tel:${res.guestPhone}`} className="flex items-center gap-1 hover:text-[#1E2D24] font-medium">
+                              <Phone className="w-3.5 h-3.5 text-[#C5A059]" />
+                              {res.guestPhone}
+                            </a>
+                            {res.notes && (
+                              <span className="italic text-amber-900 bg-amber-50 px-2 py-0.5 rounded">
+                                „{res.notes}“
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {res.status === 'confirmed' && (
+                            <button
+                              onClick={() => handleStatusChange(res.id, 'seated')}
+                              className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              Eingetroffen
+                            </button>
+                          )}
+                          {res.status === 'seated' && (
+                            <button
+                              onClick={() => handleStatusChange(res.id, 'completed')}
+                              className="px-3 py-2 rounded-xl bg-[#1E2D24] text-white text-xs font-semibold"
+                            >
+                              Tisch frei geben
+                            </button>
+                          )}
+                          {res.status !== 'cancelled' && res.status !== 'completed' && (
+                            <button
+                              onClick={() => handleStatusChange(res.id, 'cancelled')}
+                              title="Stornieren"
+                              className="p-2 rounded-xl bg-white border border-[#E2DFD7] text-rose-700 hover:bg-rose-50"
+                            >
+                              <XCircle className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        </main>
+      )}
+
+      {/* Walk-In / Phone Reservation Modal */}
+      {showWalkInModal && (
+        <WalkInModal
+          defaultDate={adminDate}
+          onClose={() => setShowWalkInModal(false)}
+          onSave={async (newItem) => {
+            if (isSupabaseConfigured && supabase) {
+              const { data, error } = await supabase
+                .from('reservations')
+                .insert([newItem])
+                .select()
+                .single();
+              if (!error && data) {
+                setReservations((prev) => [...prev, mapFromDb(data)]);
+              }
+            } else {
+              setReservations((prev) => [
+                ...prev,
+                mapFromDb({ id: crypto.randomUUID(), ...newItem }),
+              ]);
+            }
+            setShowWalkInModal(false);
+          }}
+        />
+      )}
+
+      {/* Mobile Bottom Navigation */}
+      <nav
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        className="sm:hidden fixed bottom-0 inset-x-0 bg-[#1E2D24] text-white border-t border-[#C5A059]/50 z-40 grid grid-cols-2"
+      >
+        <button
+          onClick={() => setActiveTab('guest')}
+          className={`py-3 flex flex-col items-center justify-center gap-1 text-xs font-medium ${
+            activeTab === 'guest' ? 'text-[#C5A059] font-bold' : 'text-[#D6D3C9]'
+          }`}
+        >
+          <UtensilsCrossed className="w-5 h-5" />
+          Tisch reservieren
+        </button>
+        <button
+          onClick={() => setActiveTab('admin')}
+          className={`py-3 flex flex-col items-center justify-center gap-1 text-xs font-medium ${
+            activeTab === 'admin' ? 'text-[#C5A059] font-bold' : 'text-[#D6D3C9]'
+          }`}
+        >
+          {isUnlocked ? <Unlock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+          Restaurant-Übersicht
+        </button>
+      </nav>
+    </div>
+  );
+}
+
+function WalkInModal({ defaultDate, onClose, onSave }) {
+  const [date, setDate] = useState(defaultDate);
+  const [time, setTime] = useState('18:30');
+  const [guests, setGuests] = useState(2);
+  const [area, setArea] = useState('Gastraum');
+  const [tableNumber, setTableNumber] = useState(3);
+  const [guestName, setGuestName] = useState('');
+  const [guestPhone, setGuestPhone] = useState('');
+  const [notes, setNotes] = useState('');
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!guestName.trim()) return;
+    onSave({
+      booking_code: generateBookingCode(),
+      reservation_date: date,
+      reservation_time: time,
+      guests: Number(guests),
+      area,
+      table_number: Number(tableNumber),
+      guest_name: guestName.trim(),
+      guest_phone: guestPhone.trim() || 'Telefonisch / Vor Ort',
+      guest_email: null,
+      notes: notes.trim() || null,
+      status: 'confirmed',
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-[#E2DFD7]">
+        <div className="flex items-center justify-between">
+          <h3 className="font-serif text-xl font-bold text-[#1E2D24]">
+            Telefonische Reservierung / Walk-in
+          </h3>
+          <button onClick={onClose} className="text-[#646966] hover:text-black">
+            <XCircle className="w-6 h-6" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-[#646966]">Datum</label>
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E2DFD7] text-base"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-[#646966]">Uhrzeit</label>
+              <input
+                type="time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E2DFD7] text-base"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="text-xs font-semibold text-[#646966]">Personen</label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={guests}
+                onChange={(e) => setGuests(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E2DFD7] text-base"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-[#646966]">Bereich</label>
+              <select
+                value={area}
+                onChange={(e) => setArea(e.target.value)}
+                className="w-full px-2 py-2 rounded-xl border border-[#E2DFD7] text-base bg-white"
+              >
+                <option value="Gastraum">Gastraum</option>
+                <option value="Terrasse">Terrasse</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-[#646966]">Tisch-Nr.</label>
+              <select
+                value={tableNumber}
+                onChange={(e) => setTableNumber(e.target.value)}
+                className="w-full px-2 py-2 rounded-xl border border-[#E2DFD7] text-base bg-white"
+              >
+                {TABLES.map((t) => (
+                  <option key={t.id} value={t.number}>
+                    Tisch {t.number} ({t.seats}P)
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <input
+            type="text"
+            required
+            placeholder="Name des Gastes *"
+            value={guestName}
+            onChange={(e) => setGuestName(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-[#E2DFD7] text-base"
+          />
+          <input
+            type="tel"
+            placeholder="Telefonnummer"
+            value={guestPhone}
+            onChange={(e) => setGuestPhone(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-[#E2DFD7] text-base"
+          />
+          <input
+            type="text"
+            placeholder="Notiz (optional)"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-[#E2DFD7] text-base"
+          />
+
+          <button
+            type="submit"
+            className="w-full py-3 rounded-xl bg-[#1E2D24] text-white font-semibold hover:bg-[#293D31]"
+          >
+            Eintragen
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
