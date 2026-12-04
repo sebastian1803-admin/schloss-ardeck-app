@@ -696,11 +696,28 @@ export default function SchlossArdeckApp() {
       }
       const mappedRows = data.map(mapFromDb);
       setReservations((prev) => [...prev, ...mappedRows]);
-      setConfirmedBooking({
+      const bookingPayload = {
         ...mappedRows[0],
         guests: Number(guests),
         tableDisplay: combinedLabel,
-      });
+      };
+      setConfirmedBooking(bookingPayload);
+      fetch('/api/notify-reservation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bookingCode: bookingPayload.bookingCode,
+          date: bookingPayload.date,
+          time: bookingPayload.time,
+          guests: bookingPayload.guests,
+          area: bookingPayload.area,
+          tableDisplay: bookingPayload.tableDisplay,
+          guestName: bookingPayload.guestName,
+          guestPhone: bookingPayload.guestPhone,
+          guestEmail: bookingPayload.guestEmail,
+          notes: bookingPayload.notes,
+        }),
+      }).catch((err) => console.error('E-Mail-Benachrichtigung fehlgeschlagen:', err));
     } else {
       const mappedRows = rowsToInsert.map((row) =>
         mapFromDb({ id: crypto.randomUUID(), ...row })
