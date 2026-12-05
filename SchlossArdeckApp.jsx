@@ -802,9 +802,10 @@ export default function SchlossArdeckApp() {
     setSubmitting(false);
   };
 
-  // Update status in Supabase (and send final confirmation email on 'confirmed')
+  // Update status in Supabase (and send email on 'confirmed' or when declining a 'pending' request)
   const handleStatusChange = async (id, newStatus) => {
     const targetRes = reservations.find((r) => r.id === id);
+    const wasPending = targetRes?.status === 'pending';
     setReservations((prev) =>
       prev.map((r) => (r.id === id ? { ...r, status: newStatus } : r))
     );
@@ -820,12 +821,16 @@ export default function SchlossArdeckApp() {
       }
     }
 
-    if (newStatus === 'confirmed' && targetRes && targetRes.guestEmail) {
+    const shouldSendConfirmed = newStatus === 'confirmed' && targetRes && targetRes.guestEmail;
+    const shouldSendDeclined = newStatus === 'cancelled' && wasPending && targetRes && targetRes.guestEmail;
+
+    if (shouldSendConfirmed || shouldSendDeclined) {
+      const mailType = shouldSendConfirmed ? 'confirmed' : 'declined';
       fetch('/api/notify-reservation', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          type: 'confirmed',
+          type: mailType,
           bookingCode: targetRes.bookingCode,
           date: targetRes.date,
           time: targetRes.time,
@@ -837,7 +842,7 @@ export default function SchlossArdeckApp() {
           guestEmail: targetRes.guestEmail,
           notes: targetRes.notes,
         }),
-      }).catch((err) => console.error('Bestätigungs-E-Mail fehlgeschlagen:', err));
+      }).catch((err) => console.error('Benachrichtigungs-E-Mail fehlgeschlagen:', err));
     }
   };
 
