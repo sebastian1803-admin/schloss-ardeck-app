@@ -1,4 +1,4 @@
-import nodemailer;
+import nodemailer from 'nodemailer';
 
 const NOTIFY_EMAIL = process.env.NOTIFY_EMAIL || 'rp.scholl@googlemail.com';
 
