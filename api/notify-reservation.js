@@ -1,12 +1,33 @@
 // Vercel Serverless Function (/api/notify-reservation)
 // Benachrichtigt das Restaurant bei neuen 'pending'-Anfragen und den Gast bei 'confirmed' oder 'declined'.
 
-import { Resend } from 'resend';
-
-const resend = new Resend(process.env.RESEND_API_KEY);
+import nodemailer from 'nodemailer';
 
 const RESTAURANT_EMAIL = process.env.RESTAURANT_NOTIFY_EMAIL || 'rp.scholl@googlemail.com';
-const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'Reservierung <onboarding@resend.dev>';
+const SMTP_USER = process.env.SMTP_USER || process.env.GMAIL_USER || RESTAURANT_EMAIL;
+const SMTP_PASS = process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || process.env.EMAIL_APP_PASSWORD;
+
+function createTransporter() {
+  if (process.env.SMTP_HOST) {
+    return nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT || 587),
+      secure: String(process.env.SMTP_SECURE || '').toLowerCase() === 'true',
+      auth: {
+        user: SMTP_USER,
+        pass: SMTP_PASS,
+      },
+    });
+  }
+
+  return nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+      user: SMTP_USER,
+      pass: SMTP_PASS,
+    },
+  });
+}
 
 function formatDateGerman(dateStr) {
   if (!dateStr) return '';
@@ -28,11 +49,16 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  if (!process.env.RESEND_API_KEY) {
-    return res.status(500).json({ error: 'RESEND_API_KEY ist nicht konfiguriert' });
+  if (!SMTP_USER || !SMTP_PASS) {
+    return res.status(500).json({
+      error: 'SMTP-/Mail-Zugangsdaten fehlen in den Vercel Environment Variables (SMTP_USER / SMTP_PASS bzw. GMAIL_APP_PASSWORD).',
+    });
   }
 
   try {
+    const transporter = createTransporter();
+    const fromAddress = process.env.MAIL_FROM || `Restaurant Schloss Ardeck <${SMTP_USER}>`;
+
     const {
       type,
       bookingCode,
@@ -57,9 +83,10 @@ export default async function handler(req, res) {
     const safeNotes = notes ? escapeHtml(notes) : '';
 
     if (type === 'pending') {
-      const { data, error } = await resend.emails.send({
-        from: FROM_EMAIL,
-        to: [RESTAURANT_EMAIL],
+      await transporter.sendMail({
+        from: fromAddress,
+        to: RESTAURANT_EMAIL,
+        ...(guestEmail ? { replyTo: guestEmail } : {}),
         subject: `Neue Reservierungsanfrage (${safeCode}) · ${formattedDate} um ${escapeHtml(time)} Uhr`,
         html: `
           <div style="font-family: Arial, sans-serif; color: #1C1E1D; line-height: 1.5;">
@@ -79,11 +106,7 @@ export default async function handler(req, res) {
         `,
       });
 
-      if (error) {
-        console.error('Resend pending error:', error);
-        return res.status(500).json({ error: error.message });
-      }
-      return res.status(200).json({ ok: true, id: data?.id });
+      return res.status(200).json({ ok: true });
     }
 
     if (type === 'confirmed') {
@@ -91,9 +114,9 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, skipped: 'no guestEmail' });
       }
 
-      const { data, error } = await resend.emails.send({
-        from: FROM_EMAIL,
-        to: [guestEmail],
+      await transporter.sendMail({
+        from: fromAddress,
+        to: guestEmail,
         replyTo: RESTAURANT_EMAIL,
         subject: `Reservierungsbestätigung · Restaurant Schloss Ardeck (${safeCode})`,
         html: `
@@ -115,11 +138,7 @@ export default async function handler(req, res) {
         `,
       });
 
-      if (error) {
-        console.error('Resend confirmed error:', error);
-        return res.status(500).json({ error: error.message });
-      }
-      return res.status(200).json({ ok: true, id: data?.id });
+      return res.status(200).json({ ok: true });
     }
 
     if (type === 'declined') {
@@ -127,33 +146,29 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, skipped: 'no guestEmail' });
       }
 
-      const { data, error } = await resend.emails.send({
-        from: FROM_EMAIL,
-        to: [guestEmail],
+      await transporter.sendMail({
+        from: fromAddress,
+        to: guestEmail,
         replyTo: RESTAURANT_EMAIL,
-        subject: `Rückmeldung zu Ihrer Reservierungsanfrage · Restaurant Schloss Ardeck (${safeCode})`,
+        subject: `Rückmeldung zu Ihrer Reservierung · Restaurant Schloss Ardeck (${safeCode})`,
         html: `
           <div style="font-family: Arial, sans-serif; color: #1C1E1D; line-height: 1.6; max-width: 560px;">
-            <h2 style="color: #1E2D24; margin-bottom: 6px;">Leider kein passender Tisch verfügbar</h2>
-            <p>Liebe/r ${safeName},</p>
-            <p>vielen Dank für Ihre Reservierungsanfrage für das <strong>Restaurant Schloss Ardeck</strong> am <strong>${formattedDate}</strong> um <strong>${escapeHtml(time)} Uhr</strong> für <strong>${escapeHtml(guests)} ${Number(guests) === 1 ? 'Person' : 'Personen'}</strong> (Code: <strong>${safeCode}</strong>).</p>
-            <p>Zu Ihrem gewünschten Zeitpunkt sind leider bereits alle passenden Tische vergeben, sodass wir Ihre Anfrage diesmal nicht annehmen können.</p>
-            <p>Gerne schauen wir gemeinsam nach einer alternativen Uhrzeit oder einem anderen Tag – rufen Sie uns bei Fragen oder Änderungswünschen gerne direkt unter <strong>0 67 25 - 42 44</strong> an.</p>
-            <p style="margin-top: 18px;">Herzliche Grüße und hoffentlich bis bald<br/><strong>Ihr Team vom Restaurant Schloss Ardeck</strong><br/>Schlossgasse 16 · 55435 Gau-Algesheim</p>
+            <h2 style="color: #1E2D24; margin-bottom: 6px;">Absage Ihrer Reservierung</h2>
+            <p>Guten Tag ${safeName},</p>
+            <p>vielen Dank für Ihre Reservierungsanfrage im <strong>Restaurant Schloss Ardeck</strong> für den <strong>${formattedDate}</strong> um <strong>${escapeHtml(time)} Uhr</strong> (${escapeHtml(guests)} ${Number(guests) === 1 ? 'Person' : 'Personen'}, Code: <strong>${safeCode}</strong>).</p>
+            <p>Leider müssen wir Ihnen mitteilen, dass wir Ihre Reservierung zu diesem Zeitpunkt nicht annehmen bzw. aufrechterhalten können, da unsere Tische vergeben sind.</p>
+            <p>Gerne schauen wir gemeinsam nach einer alternativen Uhrzeit oder einem anderen Tag – rufen Sie uns hierfür gerne unter <strong>0 67 25 - 42 44</strong> an.</p>
+            <p style="margin-top: 18px;">Herzliche Grüße<br/><strong>Ihr Team vom Restaurant Schloss Ardeck</strong><br/>Schlossgasse 16 · 55435 Gau-Algesheim</p>
           </div>
         `,
       });
 
-      if (error) {
-        console.error('Resend declined error:', error);
-        return res.status(500).json({ error: error.message });
-      }
-      return res.status(200).json({ ok: true, id: data?.id });
+      return res.status(200).json({ ok: true });
     }
 
     return res.status(400).json({ error: 'Ungültiger Benachrichtigungstyp' });
   } catch (err) {
     console.error('Server error in notify-reservation:', err);
-    return res.status(500).json({ error: 'Interner Serverfehler' });
+    return res.status(500).json({ error: err?.message || 'Interner Serverfehler' });
   }
 }
