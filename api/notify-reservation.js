@@ -1,5 +1,6 @@
 // Vercel Serverless Function (/api/notify-reservation)
-// Benachrichtigt das Restaurant bei neuen 'pending'-Anfragen und den Gast bei 'confirmed' oder 'declined'.
+// Benachrichtigt bei neuen 'pending'-Anfragen den Gast (Eingangsbestätigung) UND das Restaurant,
+// sowie den Gast bei 'confirmed' oder 'declined'.
 
 import nodemailer from 'nodemailer';
 
@@ -83,29 +84,60 @@ export default async function handler(req, res) {
     const safeNotes = notes ? escapeHtml(notes) : '';
 
     if (type === 'pending') {
-      await transporter.sendMail({
-        from: fromAddress,
-        to: RESTAURANT_EMAIL,
-        ...(guestEmail ? { replyTo: guestEmail } : {}),
-        subject: `Neue Reservierungsanfrage (${safeCode}) · ${formattedDate} um ${escapeHtml(time)} Uhr`,
-        html: `
-          <div style="font-family: Arial, sans-serif; color: #1C1E1D; line-height: 1.5;">
-            <h2 style="color: #1E2D24; margin-bottom: 8px;">Neue offene Reservierungsanfrage</h2>
-            <p>Es liegt eine neue Online-Anfrage vor, die im Dashboard bestätigt oder abgelehnt werden kann:</p>
-            <table style="border-collapse: collapse; margin: 12px 0;">
-              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Buchungscode:</td><td>${safeCode}</td></tr>
-              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Datum &amp; Uhrzeit:</td><td>${formattedDate} · ${escapeHtml(time)} Uhr</td></tr>
-              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Personen:</td><td>${escapeHtml(guests)}</td></tr>
-              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Bereich / Tisch:</td><td>${safeArea} (${safeTable})</td></tr>
-              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Gast:</td><td>${safeName}</td></tr>
-              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Telefon:</td><td>${safePhone}</td></tr>
-              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">E-Mail:</td><td>${safeEmail || '–'}</td></tr>
-              ${safeNotes ? `<tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Notiz:</td><td>${safeNotes}</td></tr>` : ''}
-            </table>
-          </div>
-        `,
-      });
+      const mailTasks = [
+        transporter.sendMail({
+          from: fromAddress,
+          to: RESTAURANT_EMAIL,
+          ...(guestEmail ? { replyTo: guestEmail } : {}),
+          subject: `Neue Reservierungsanfrage (${safeCode}) · ${formattedDate} um ${escapeHtml(time)} Uhr`,
+          html: `
+            <div style="font-family: Arial, sans-serif; color: #1C1E1D; line-height: 1.5;">
+              <h2 style="color: #1E2D24; margin-bottom: 8px;">Neue offene Reservierungsanfrage</h2>
+              <p>Es liegt eine neue Online-Anfrage vor, die im Dashboard bestätigt oder abgelehnt werden kann:</p>
+              <table style="border-collapse: collapse; margin: 12px 0;">
+                <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Buchungscode:</td><td>${safeCode}</td></tr>
+                <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Datum &amp; Uhrzeit:</td><td>${formattedDate} · ${escapeHtml(time)} Uhr</td></tr>
+                <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Personen:</td><td>${escapeHtml(guests)}</td></tr>
+                <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Bereich / Tisch:</td><td>${safeArea} (${safeTable})</td></tr>
+                <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Gast:</td><td>${safeName}</td></tr>
+                <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Telefon:</td><td>${safePhone}</td></tr>
+                <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">E-Mail:</td><td>${safeEmail || '–'}</td></tr>
+                ${safeNotes ? `<tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Notiz:</td><td>${safeNotes}</td></tr>` : ''}
+              </table>
+            </div>
+          `,
+        }),
+      ];
 
+      if (guestEmail) {
+        mailTasks.push(
+          transporter.sendMail({
+            from: fromAddress,
+            to: guestEmail,
+            replyTo: RESTAURANT_EMAIL,
+            subject: `Reservierungsanfrage eingegangen · Restaurant Schloss Ardeck (${safeCode})`,
+            html: `
+              <div style="font-family: Arial, sans-serif; color: #1C1E1D; line-height: 1.6; max-width: 560px;">
+                <h2 style="color: #1E2D24; margin-bottom: 6px;">Vielen Dank für Ihre Reservierungsanfrage</h2>
+                <p>Liebe/r ${safeName},</p>
+                <p>wir haben Ihre Reservierungsanfrage für das <strong>Restaurant Schloss Ardeck</strong> erhalten. Ihre Anfrage ist zunächst als <strong>offen (in Prüfung)</strong> hinterlegt – sobald wir Ihren Tisch freigegeben haben, erhalten Sie eine separate Bestätigung per E-Mail.</p>
+                <div style="background: #FAF9F6; border: 1px solid #E2DFD7; border-radius: 10px; padding: 14px 16px; margin: 14px 0;">
+                  <p style="margin: 4px 0;"><strong>Buchungscode:</strong> ${safeCode}</p>
+                  <p style="margin: 4px 0;"><strong>Datum:</strong> ${formattedDate}</p>
+                  <p style="margin: 4px 0;"><strong>Uhrzeit:</strong> ${escapeHtml(time)} Uhr</p>
+                  <p style="margin: 4px 0;"><strong>Personen:</strong> ${escapeHtml(guests)}</p>
+                  <p style="margin: 4px 0;"><strong>Bereich:</strong> ${safeArea}</p>
+                  ${safeNotes ? `<p style="margin: 4px 0;"><strong>Notiz:</strong> ${safeNotes}</p>` : ''}
+                </div>
+                <p>Bei Fragen oder Änderungswünschen erreichen Sie uns telefonisch unter <strong>0 67 25 - 42 44</strong>.</p>
+                <p style="margin-top: 18px;">Herzliche Grüße<br/><strong>Ihr Team vom Restaurant Schloss Ardeck</strong><br/>Schlossgasse 16 · 55435 Gau-Algesheim</p>
+              </div>
+            `,
+          })
+        );
+      }
+
+      await Promise.all(mailTasks);
       return res.status(200).json({ ok: true });
     }
 
