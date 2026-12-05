@@ -1,12 +1,9 @@
 // Vercel Serverless Function (/api/notify-reservation)
+// Nutzt die Resend REST-API direkt per fetch() – benötigt KEIN npm-Paket 'resend'!
 // Sendet E-Mails im Schloss-Ardeck-Design für:
 // - 'pending'   -> Eingangsbestätigung an den Gast + Benachrichtigung ans Restaurant
 // - 'confirmed' -> Reservierungsbestätigung an den Gast
 // - 'declined'  -> Freundliche Absage / Stornierungsbestätigung an den Gast
-
-import { Resend } from 'resend';
-
-const resend = new Resend(process.env.RESEND_API_KEY);
 
 const RESTAURANT_EMAIL = process.env.RESTAURANT_NOTIFY_EMAIL || 'rp.scholl@googlemail.com';
 const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'Restaurant Schloss Ardeck <onboarding@resend.dev>';
@@ -50,6 +47,29 @@ function renderBrandedEmail({ title, badgeText, introHtml, detailsRowsHtml, foot
       </div>
     </div>
   `;
+}
+
+async function sendResendEmail({ to, subject, html, replyTo }) {
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: FROM_EMAIL,
+      to: Array.isArray(to) ? to : [to],
+      ...(replyTo ? { reply_to: replyTo } : {}),
+      subject,
+      html,
+    }),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { error: payload?.message || `Resend HTTP ${response.status}` };
+  }
+  return { data: payload };
 }
 
 export default async function handler(req, res) {
@@ -131,9 +151,8 @@ export default async function handler(req, res) {
         `,
       });
 
-      const { data, error } = await resend.emails.send({
-        from: FROM_EMAIL,
-        to: [guestEmail],
+      const { data, error } = await sendResendEmail({
+        to: guestEmail,
         replyTo: RESTAURANT_EMAIL,
         subject: `Rückmeldung zu Ihrer Reservierung (${safeCode}) · Restaurant Schloss Ardeck`,
         html: guestHtml,
@@ -141,7 +160,7 @@ export default async function handler(req, res) {
 
       if (error) {
         console.error('Resend declined error:', error);
-        return res.status(500).json({ error: error.message });
+        return res.status(500).json({ error });
       }
       return res.status(200).json({ ok: true, id: data?.id });
     }
@@ -166,9 +185,8 @@ export default async function handler(req, res) {
         `,
       });
 
-      const { data, error } = await resend.emails.send({
-        from: FROM_EMAIL,
-        to: [guestEmail],
+      const { data, error } = await sendResendEmail({
+        to: guestEmail,
         replyTo: RESTAURANT_EMAIL,
         subject: `Reservierungsbestätigung (${safeCode}) · Restaurant Schloss Ardeck`,
         html: guestHtml,
@@ -176,7 +194,7 @@ export default async function handler(req, res) {
 
       if (error) {
         console.error('Resend confirmed error:', error);
-        return res.status(500).json({ error: error.message });
+        return res.status(500).json({ error });
       }
       return res.status(200).json({ ok: true, id: data?.id });
     }
@@ -201,9 +219,8 @@ export default async function handler(req, res) {
         });
 
         sends.push(
-          resend.emails.send({
-            from: FROM_EMAIL,
-            to: [guestEmail],
+          sendResendEmail({
+            to: guestEmail,
             replyTo: RESTAURANT_EMAIL,
             subject: `Reservierungsanfrage erhalten (${safeCode}) · Restaurant Schloss Ardeck`,
             html: pendingGuestHtml,
@@ -242,9 +259,8 @@ export default async function handler(req, res) {
       });
 
       sends.push(
-        resend.emails.send({
-          from: FROM_EMAIL,
-          to: [RESTAURANT_EMAIL],
+        sendResendEmail({
+          to: RESTAURANT_EMAIL,
           subject: `Neue Reservierungsanfrage (${safeCode}) · ${formattedDate} um ${safeTime} Uhr`,
           html: restaurantHtml,
         })
@@ -254,7 +270,7 @@ export default async function handler(req, res) {
       const firstErr = results.find((r) => r.error)?.error;
       if (firstErr) {
         console.error('Resend pending error:', firstErr);
-        return res.status(500).json({ error: firstErr.message });
+        return res.status(500).json({ error: firstErr });
       }
       return res.status(200).json({ ok: true });
     }
