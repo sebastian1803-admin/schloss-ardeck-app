@@ -233,6 +233,7 @@ export default function SchlossArdeckApp() {
   const [pinError, setPinError] = useState(false);
   const pinRefs = [useRef(null), useRef(null), useRef(null), useRef(null)];
   const dateChipsContainerRef = useRef(null);
+  const adminDateChipsContainerRef = useRef(null);
 
   // Terrassen-Status (Standard: Winterpause / geschlossen)
   const [terraceOpen, setTerraceOpen] = useState(() => {
@@ -354,6 +355,68 @@ export default function SchlossArdeckApp() {
     if (!el) return;
     el.scrollBy({ left: direction * 260, behavior: 'smooth' });
   };
+
+  const scrollAdminDateChips = (direction) => {
+    const el = adminDateChipsContainerRef.current;
+    if (!el) return;
+    el.scrollBy({ left: direction * 260, behavior: 'smooth' });
+  };
+
+  // Alle offenen (pending) Reservierungen über alle Tage hinweg für das Reminder-Banner & Badges
+  const allPendingReservations = useMemo(() => {
+    return reservations
+      .filter((r) => r.status === 'pending')
+      .sort((a, b) => a.date.localeCompare(b.date) || timeToMinutes(a.time) - timeToMinutes(b.time));
+  }, [reservations]);
+
+  const pendingCountByDate = useMemo(() => {
+    const map = {};
+    for (const r of allPendingReservations) {
+      map[r.date] = (map[r.date] || 0) + 1;
+    }
+    return map;
+  }, [allPendingReservations]);
+
+  const bookingCountByDate = useMemo(() => {
+    const map = {};
+    for (const r of reservations) {
+      if (r.status !== 'cancelled') {
+        map[r.date] = (map[r.date] || 0) + 1;
+      }
+    }
+    return map;
+  }, [reservations]);
+
+  // Datums-Chips für die Restaurant-Übersicht (gestern bis +21 Tage)
+  const adminDateChips = useMemo(() => {
+    const chips = [];
+    const today = new Date();
+    const weekdays = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+    for (let i = -1; i <= 21; i++) {
+      const d = new Date(today);
+      d.setDate(today.getDate() + i);
+      const iso = formatDateISO(d);
+      const dayIdx = d.getDay();
+      const vacationPeriod = getClosedPeriodForDate(iso, closedPeriods);
+      chips.push({
+        iso,
+        label:
+          i === -1
+            ? 'Gestern'
+            : i === 0
+            ? 'Heute'
+            : i === 1
+            ? 'Morgen'
+            : `${weekdays[dayIdx]}, ${d.getDate()}.${d.getMonth() + 1}.`,
+        isClosed: dayIdx === 2 || dayIdx === 3,
+        isVacation: Boolean(vacationPeriod),
+        vacationLabel: vacationPeriod?.label || 'Betriebsferien',
+        pendingCount: pendingCountByDate[iso] || 0,
+        bookingCount: bookingCountByDate[iso] || 0,
+      });
+    }
+    return chips;
+  }, [closedPeriods, pendingCountByDate, bookingCountByDate]);
 
   // Load reservations & blocked tables from Supabase
   const fetchReservations = async () => {
@@ -1108,6 +1171,11 @@ export default function SchlossArdeckApp() {
             >
               {isUnlocked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
               Restaurant-Übersicht
+              {isUnlocked && allPendingReservations.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-[#1E2D24] text-[11px] font-bold leading-none">
+                  {allPendingReservations.length}
+                </span>
+              )}
             </button>
           </nav>
         </div>
@@ -1751,6 +1819,69 @@ export default function SchlossArdeckApp() {
       {/* ===================================================================== */}
       {activeTab === 'admin' && isUnlocked && (
         <main className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+          {/* Pending Reminder Banner über alle Tage */}
+          {allPendingReservations.length > 0 && (
+            <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-xl bg-amber-500 text-[#1E2D24] font-bold flex items-center justify-center shrink-0">
+                    {allPendingReservations.length}
+                  </span>
+                  <div>
+                    <h3 className="font-serif text-base sm:text-lg font-bold text-[#1E2D24]">
+                      {allPendingReservations.length === 1
+                        ? '1 offene Reservierungsanfrage wartet auf Bestätigung'
+                        : `${allPendingReservations.length} offene Reservierungsanfragen warten auf Bestätigung`}
+                    </h3>
+                    <p className="text-xs text-amber-900">
+                      Direkt hier bestätigen oder zum jeweiligen Tag springen:
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {allPendingReservations.map((pendingRes) => (
+                  <div
+                    key={pendingRes.id}
+                    className="bg-white rounded-xl border border-amber-300 p-3 flex items-center justify-between gap-3 shadow-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminSubView('daily');
+                        setAdminDate(pendingRes.date);
+                      }}
+                      className="text-left min-w-0 flex-1 group"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 font-bold">
+                          {formatDateGerman(pendingRes.date)} · {pendingRes.time} Uhr
+                        </span>
+                        <span className="text-[#646966] font-medium">
+                          Tisch {pendingRes.tableNumber} ({pendingRes.area})
+                        </span>
+                      </div>
+                      <p className="font-semibold text-sm text-[#1E2D24] truncate mt-1 group-hover:underline">
+                        {pendingRes.guestName} · {pendingRes.guests}{' '}
+                        {pendingRes.guests === 1 ? 'Pers.' : 'Pers.'}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleStatusChange(pendingRes.id, 'confirmed')}
+                      className="px-3 py-2 rounded-xl bg-[#C5A059] text-[#1E2D24] text-xs font-bold hover:bg-[#b58f48] flex items-center gap-1 shrink-0 transition"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Bestätigen
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Top Bar */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
             <div className="flex flex-wrap items-center gap-2.5">
@@ -2045,6 +2176,92 @@ export default function SchlossArdeckApp() {
             </section>
           ) : (
             <div className="space-y-6">
+              {/* Mehrere Tage Schnellauswahl (wie in der Kundenmaske + Pending-Badge) */}
+              <div className="bg-white rounded-2xl border border-[#E2DFD7] p-4 shadow-sm space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-semibold text-[#1E2D24] flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-[#C5A059]" />
+                    Tag auswählen (Schnellübersicht)
+                  </span>
+                  <div className="hidden sm:flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => scrollAdminDateChips(-1)}
+                      aria-label="Vorherige Tage anzeigen"
+                      title="Nach links blättern"
+                      className="w-8 h-8 rounded-lg border border-[#E2DFD7] bg-[#FAF9F6] hover:border-[#C5A059] hover:bg-white text-[#1E2D24] flex items-center justify-center transition"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scrollAdminDateChips(1)}
+                      aria-label="Weitere Tage anzeigen"
+                      title="Nach rechts blättern"
+                      className="w-8 h-8 rounded-lg border border-[#E2DFD7] bg-[#FAF9F6] hover:border-[#C5A059] hover:bg-white text-[#1E2D24] flex items-center justify-center transition"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  ref={adminDateChipsContainerRef}
+                  onWheel={(e) => {
+                    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && adminDateChipsContainerRef.current) {
+                      e.preventDefault();
+                      adminDateChipsContainerRef.current.scrollLeft += e.deltaY;
+                    }
+                  }}
+                  className="flex gap-2 overflow-x-auto pb-1.5 -mx-1 px-1 scroll-smooth"
+                >
+                  {adminDateChips.map((chip) => {
+                    const isSelected = adminDate === chip.iso;
+                    const hasPending = chip.pendingCount > 0;
+                    return (
+                      <button
+                        type="button"
+                        key={chip.iso}
+                        onClick={() => setAdminDate(chip.iso)}
+                        className={`relative px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap border transition shrink-0 text-left ${
+                          isSelected
+                            ? 'bg-[#1E2D24] text-white border-[#1E2D24] shadow-sm'
+                            : hasPending
+                            ? 'bg-amber-50 text-amber-950 border-amber-400 hover:border-amber-500'
+                            : chip.isVacation
+                            ? 'bg-amber-50/60 text-amber-900/75 border-amber-200'
+                            : chip.isClosed
+                            ? 'bg-stone-100 text-stone-400 border-stone-200'
+                            : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{chip.label}</span>
+                          {hasPending && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-[#1E2D24] text-[10px] font-bold leading-none">
+                              {chip.pendingCount} offen
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`block text-[10px] mt-0.5 ${
+                            isSelected ? 'text-[#D6D3C9]' : 'text-[#646966]'
+                          }`}
+                        >
+                          {chip.isVacation
+                            ? chip.vacationLabel
+                            : chip.isClosed
+                            ? 'Ruhetag'
+                            : chip.bookingCount > 0
+                            ? `${chip.bookingCount} ${chip.bookingCount === 1 ? 'Buchung' : 'Buchungen'}`
+                            : 'Keine Buchung'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
           {/* KPI Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-white p-4 rounded-2xl border border-[#E2DFD7] shadow-sm">
