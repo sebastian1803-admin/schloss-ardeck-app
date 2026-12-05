@@ -700,7 +700,7 @@ export default function SchlossArdeckApp() {
   // Submit new reservation (unterstützt Einzel-Tisch sowie 2x 4er-Tisch bei 8 Personen)
   const handleCreateReservation = async (e) => {
     e.preventDefault();
-    if (!guestName.trim() || !guestPhone.trim() || !privacyAccepted) return;
+    if (!guestName.trim() || !guestPhone.trim() || !guestEmail.trim() || !privacyAccepted) return;
     if (getClosedPeriodForDate(selectedDate, closedPeriods)) {
       setDbError(
         `In diesem Zeitraum (${formatDateGerman(selectedDateClosedPeriod?.startDate)} bis ${formatDateGerman(selectedDateClosedPeriod?.endDate)}) haben wir Betriebsferien.`
@@ -1567,7 +1567,8 @@ export default function SchlossArdeckApp() {
                   </div>
                   <input
                     type="email"
-                    placeholder="E-Mail-Adresse (optional)"
+                    required
+                    placeholder="E-Mail-Adresse für die Reservierungsbestätigung *"
                     value={guestEmail}
                     onChange={(e) => setGuestEmail(e.target.value)}
                     className="w-full px-3.5 py-3 rounded-xl border border-[#E2DFD7] bg-[#FAF9F6] text-base focus:outline-none focus:border-[#C5A059]"
