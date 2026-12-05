@@ -1,12 +1,12 @@
 // Vercel Serverless Function (/api/notify-reservation)
-// Nutzt die Resend REST-API direkt per fetch() – benötigt KEIN npm-Paket 'resend'!
-// Sendet E-Mails im Schloss-Ardeck-Design für:
-// - 'pending'   -> Eingangsbestätigung an den Gast + Benachrichtigung ans Restaurant
-// - 'confirmed' -> Reservierungsbestätigung an den Gast
-// - 'declined'  -> Freundliche Absage / Stornierungsbestätigung an den Gast
+// Benachrichtigt das Restaurant bei neuen 'pending'-Anfragen und den Gast bei 'confirmed' oder 'declined'.
+
+import { Resend } from 'resend';
+
+const resend = new Resend(process.env.RESEND_API_KEY);
 
 const RESTAURANT_EMAIL = process.env.RESTAURANT_NOTIFY_EMAIL || 'rp.scholl@googlemail.com';
-const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'Restaurant Schloss Ardeck <onboarding@resend.dev>';
+const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'Reservierung <onboarding@resend.dev>';
 
 function formatDateGerman(dateStr) {
   if (!dateStr) return '';
@@ -21,55 +21,6 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-function renderBrandedEmail({ title, badgeText, introHtml, detailsRowsHtml, footerHtml }) {
-  return `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background-color: #F7F6F2; padding: 20px; color: #1C1E1D;">
-      <div style="max-width: 580px; margin: 0 auto; background-color: #FFFFFF; border-radius: 14px; overflow: hidden; border: 1px solid #E2DFD7;">
-        <div style="background-color: #1E2D24; padding: 24px 28px; border-bottom: 3px solid #C5A059;">
-          <h1 style="margin: 0; font-family: Georgia, 'Times New Roman', serif; font-size: 24px; color: #FFFFFF; font-weight: bold;">
-            ${title}
-          </h1>
-          <p style="margin: 8px 0 0 0; font-size: 13px; color: #E8E5DC;">
-            ${badgeText}
-          </p>
-        </div>
-        <div style="padding: 24px 28px; background-color: #FAF9F6; line-height: 1.6; font-size: 15px;">
-          ${introHtml}
-          <table style="width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 14px;">
-            ${detailsRowsHtml}
-          </table>
-          <div style="border-top: 1px solid #E2DFD7; padding-top: 16px; margin-top: 16px; font-size: 13px; color: #555956;">
-            ${footerHtml}
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-async function sendResendEmail({ to, subject, html, replyTo }) {
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: FROM_EMAIL,
-      to: Array.isArray(to) ? to : [to],
-      ...(replyTo ? { reply_to: replyTo } : {}),
-      subject,
-      html,
-    }),
-  });
-
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    return { error: payload?.message || `Resend HTTP ${response.status}` };
-  }
-  return { data: payload };
 }
 
 export default async function handler(req, res) {
@@ -103,176 +54,101 @@ export default async function handler(req, res) {
     const safeArea = escapeHtml(area);
     const safeTable = escapeHtml(tableDisplay);
     const safeCode = escapeHtml(bookingCode);
-    const safeTime = escapeHtml(time);
-    const guestCountNum = Number(guests) || 1;
-    const personLabel = `${guestCountNum} ${guestCountNum === 1 ? 'Person' : 'Personen'}`;
     const safeNotes = notes ? escapeHtml(notes) : '';
 
-    const standardDetailsHtml = `
-      <tr>
-        <td style="padding: 7px 0; color: #646966; width: 150px;">Datum &amp; Uhrzeit:</td>
-        <td style="padding: 7px 0; font-weight: bold; color: #1C1E1D;">${formattedDate} um ${safeTime} Uhr</td>
-      </tr>
-      <tr>
-        <td style="padding: 7px 0; color: #646966;">Personen:</td>
-        <td style="padding: 7px 0; font-weight: bold; color: #1C1E1D;">${personLabel}</td>
-      </tr>
-      <tr>
-        <td style="padding: 7px 0; color: #646966;">Bereich:</td>
-        <td style="padding: 7px 0; font-weight: bold; color: #1C1E1D;">${safeArea}</td>
-      </tr>
-      ${
-        safeNotes
-          ? `<tr>
-              <td style="padding: 7px 0; color: #646966;">Hinweis:</td>
-              <td style="padding: 7px 0; color: #1C1E1D;">${safeNotes}</td>
-            </tr>`
-          : ''
-      }
-    `;
-
-    // 1. DECLINED / CANCELLED -> Freundliche Absage an den Gast
-    if (type === 'declined' || type === 'cancelled') {
-      if (!guestEmail) {
-        return res.status(200).json({ ok: true, skipped: 'no guestEmail' });
-      }
-
-      const guestHtml = renderBrandedEmail({
-        title: 'Absage Ihrer Reservierung · Schloss Ardeck',
-        badgeText: `Buchungscode: <strong style="color: #FFFFFF;">${safeCode}</strong> · Status: <strong style="color: #FFFFFF;">Abgesagt / Storniert</strong>`,
-        introHtml: `
-          <p style="margin-top: 0;">Guten Tag ${safeName},</p>
-          <p>vielen Dank für Ihre Reservierungsanfrage im <strong>Restaurant Schloss Ardeck</strong>. Leider müssen wir Ihnen mitteilen, dass wir Ihre Reservierung für den gewünschten Termin nicht annehmen bzw. aufrechterhalten können, da unsere Tische zu diesem Zeitpunkt bereits vergeben sind.</p>
+    if (type === 'pending') {
+      const { data, error } = await resend.emails.send({
+        from: FROM_EMAIL,
+        to: [RESTAURANT_EMAIL],
+        subject: `Neue Reservierungsanfrage (${safeCode}) · ${formattedDate} um ${escapeHtml(time)} Uhr`,
+        html: `
+          <div style="font-family: Arial, sans-serif; color: #1C1E1D; line-height: 1.5;">
+            <h2 style="color: #1E2D24; margin-bottom: 8px;">Neue offene Reservierungsanfrage</h2>
+            <p>Es liegt eine neue Online-Anfrage vor, die im Dashboard bestätigt oder abgelehnt werden kann:</p>
+            <table style="border-collapse: collapse; margin: 12px 0;">
+              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Buchungscode:</td><td>${safeCode}</td></tr>
+              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Datum &amp; Uhrzeit:</td><td>${formattedDate} · ${escapeHtml(time)} Uhr</td></tr>
+              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Personen:</td><td>${escapeHtml(guests)}</td></tr>
+              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Bereich / Tisch:</td><td>${safeArea} (${safeTable})</td></tr>
+              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Gast:</td><td>${safeName}</td></tr>
+              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Telefon:</td><td>${safePhone}</td></tr>
+              <tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">E-Mail:</td><td>${safeEmail || '–'}</td></tr>
+              ${safeNotes ? `<tr><td style="padding: 4px 12px 4px 0; font-weight: bold;">Notiz:</td><td>${safeNotes}</td></tr>` : ''}
+            </table>
+          </div>
         `,
-        detailsRowsHtml: standardDetailsHtml,
-        footerHtml: `
-          <p style="margin: 0 0 6px 0;">Gerne schauen wir gemeinsam nach einer alternativen Uhrzeit oder einem anderen Tag – rufen Sie uns hierfür einfach kurz unter <strong>0 67 25 - 42 44</strong> an.</p>
-          <p style="margin: 0;">Herzliche Grüße · Ihr Team vom Restaurant Schloss Ardeck<br/>Schlossgasse 16 · 55435 Gau-Algesheim</p>
-        `,
-      });
-
-      const { data, error } = await sendResendEmail({
-        to: guestEmail,
-        replyTo: RESTAURANT_EMAIL,
-        subject: `Rückmeldung zu Ihrer Reservierung (${safeCode}) · Restaurant Schloss Ardeck`,
-        html: guestHtml,
       });
 
       if (error) {
-        console.error('Resend declined error:', error);
-        return res.status(500).json({ error });
+        console.error('Resend pending error:', error);
+        return res.status(500).json({ error: error.message });
       }
       return res.status(200).json({ ok: true, id: data?.id });
     }
 
-    // 2. CONFIRMED -> Finale Zusage an den Gast
     if (type === 'confirmed') {
       if (!guestEmail) {
         return res.status(200).json({ ok: true, skipped: 'no guestEmail' });
       }
 
-      const guestHtml = renderBrandedEmail({
-        title: 'Reservierung bestätigt · Schloss Ardeck',
-        badgeText: `Buchungscode: <strong style="color: #FFFFFF;">${safeCode}</strong> · Status: <strong style="color: #FFFFFF;">Bestätigt</strong>`,
-        introHtml: `
-          <p style="margin-top: 0;">Guten Tag ${safeName},</p>
-          <p>wir freuen uns sehr, Ihre Tischreservierung im <strong>Restaurant Schloss Ardeck</strong> hiermit verbindlich zu bestätigen:</p>
-        `,
-        detailsRowsHtml: standardDetailsHtml,
-        footerHtml: `
-          <p style="margin: 0 0 6px 0;">Bei Fragen oder Änderungswünschen erreichen Sie uns telefonisch unter <strong>0 67 25 - 42 44</strong>.</p>
-          <p style="margin: 0;">Herzliche Grüße · Ihr Team vom Restaurant Schloss Ardeck<br/>Schlossgasse 16 · 55435 Gau-Algesheim</p>
-        `,
-      });
-
-      const { data, error } = await sendResendEmail({
-        to: guestEmail,
+      const { data, error } = await resend.emails.send({
+        from: FROM_EMAIL,
+        to: [guestEmail],
         replyTo: RESTAURANT_EMAIL,
-        subject: `Reservierungsbestätigung (${safeCode}) · Restaurant Schloss Ardeck`,
-        html: guestHtml,
+        subject: `Reservierungsbestätigung · Restaurant Schloss Ardeck (${safeCode})`,
+        html: `
+          <div style="font-family: Arial, sans-serif; color: #1C1E1D; line-height: 1.6; max-width: 560px;">
+            <h2 style="color: #1E2D24; margin-bottom: 6px;">Ihre Reservierung ist bestätigt</h2>
+            <p>Liebe/r ${safeName},</p>
+            <p>wir freuen uns sehr, Ihren Tisch im <strong>Restaurant Schloss Ardeck</strong> zu bestätigen:</p>
+            <div style="background: #FAF9F6; border: 1px solid #E2DFD7; border-radius: 10px; padding: 14px 16px; margin: 14px 0;">
+              <p style="margin: 4px 0;"><strong>Buchungscode:</strong> ${safeCode}</p>
+              <p style="margin: 4px 0;"><strong>Datum:</strong> ${formattedDate}</p>
+              <p style="margin: 4px 0;"><strong>Uhrzeit:</strong> ${escapeHtml(time)} Uhr</p>
+              <p style="margin: 4px 0;"><strong>Personen:</strong> ${escapeHtml(guests)}</p>
+              <p style="margin: 4px 0;"><strong>Bereich:</strong> ${safeArea}</p>
+              ${safeNotes ? `<p style="margin: 4px 0;"><strong>Notiz:</strong> ${safeNotes}</p>` : ''}
+            </div>
+            <p>Falls sich etwas ändert oder Sie uns nicht erreichen können, geben Sie uns bitte kurz telefonisch unter <strong>0 67 25 - 42 44</strong> Bescheid.</p>
+            <p style="margin-top: 18px;">Herzliche Grüße<br/><strong>Ihr Team vom Restaurant Schloss Ardeck</strong><br/>Schlossgasse 16 · 55435 Gau-Algesheim</p>
+          </div>
+        `,
       });
 
       if (error) {
         console.error('Resend confirmed error:', error);
-        return res.status(500).json({ error });
+        return res.status(500).json({ error: error.message });
       }
       return res.status(200).json({ ok: true, id: data?.id });
     }
 
-    // 3. PENDING -> Eingangsbestätigung an Gast + Benachrichtigung ans Restaurant
-    if (type === 'pending') {
-      const sends = [];
-
-      if (guestEmail) {
-        const pendingGuestHtml = renderBrandedEmail({
-          title: 'Anfrage erhalten · Schloss Ardeck',
-          badgeText: `Buchungscode: <strong style="color: #FFFFFF;">${safeCode}</strong> · Status: <strong style="color: #FFFFFF;">Offen (Pending)</strong>`,
-          introHtml: `
-            <p style="margin-top: 0;">Guten Tag ${safeName},</p>
-            <p>vielen Dank für Ihre Reservierungsanfrage im <strong>Restaurant Schloss Ardeck</strong>. Ihre Anfrage ist zunächst als <strong>offen (in Prüfung)</strong> vermerkt – sobald wir Ihren Tisch freigegeben haben, erhalten Sie eine separate Bestätigung.</p>
-          `,
-          detailsRowsHtml: standardDetailsHtml,
-          footerHtml: `
-            <p style="margin: 0 0 6px 0;">Bei Fragen oder Änderungswünschen erreichen Sie uns telefonisch unter <strong>0 67 25 - 42 44</strong>.</p>
-            <p style="margin: 0;">Schlossgasse 16 · 55435 Gau-Algesheim</p>
-          `,
-        });
-
-        sends.push(
-          sendResendEmail({
-            to: guestEmail,
-            replyTo: RESTAURANT_EMAIL,
-            subject: `Reservierungsanfrage erhalten (${safeCode}) · Restaurant Schloss Ardeck`,
-            html: pendingGuestHtml,
-          })
-        );
+    if (type === 'declined') {
+      if (!guestEmail) {
+        return res.status(200).json({ ok: true, skipped: 'no guestEmail' });
       }
 
-      const restaurantHtml = renderBrandedEmail({
-        title: 'Neue Reservierungsanfrage · Schloss Ardeck',
-        badgeText: `Buchungscode: <strong style="color: #FFFFFF;">${safeCode}</strong> · Bitte im Dashboard bestätigen oder absagen`,
-        introHtml: `
-          <p style="margin-top: 0;">Es ist eine neue Online-Reservierungsanfrage eingegangen:</p>
-        `,
-        detailsRowsHtml: `
-          ${standardDetailsHtml}
-          <tr>
-            <td style="padding: 7px 0; color: #646966;">Tischvorschlag:</td>
-            <td style="padding: 7px 0; font-weight: bold; color: #1C1E1D;">${safeTable}</td>
-          </tr>
-          <tr>
-            <td style="padding: 7px 0; color: #646966;">Gast:</td>
-            <td style="padding: 7px 0; font-weight: bold; color: #1C1E1D;">${safeName}</td>
-          </tr>
-          <tr>
-            <td style="padding: 7px 0; color: #646966;">Telefon:</td>
-            <td style="padding: 7px 0; font-weight: bold; color: #1C1E1D;">${safePhone}</td>
-          </tr>
-          <tr>
-            <td style="padding: 7px 0; color: #646966;">E-Mail:</td>
-            <td style="padding: 7px 0; color: #1C1E1D;">${safeEmail || '–'}</td>
-          </tr>
-        `,
-        footerHtml: `
-          <p style="margin: 0;">Öffnen Sie die Restaurant-Übersicht, um die Anfrage zu bestätigen oder abzusagen.</p>
+      const { data, error } = await resend.emails.send({
+        from: FROM_EMAIL,
+        to: [guestEmail],
+        replyTo: RESTAURANT_EMAIL,
+        subject: `Rückmeldung zu Ihrer Reservierungsanfrage · Restaurant Schloss Ardeck (${safeCode})`,
+        html: `
+          <div style="font-family: Arial, sans-serif; color: #1C1E1D; line-height: 1.6; max-width: 560px;">
+            <h2 style="color: #1E2D24; margin-bottom: 6px;">Leider kein passender Tisch verfügbar</h2>
+            <p>Liebe/r ${safeName},</p>
+            <p>vielen Dank für Ihre Reservierungsanfrage für das <strong>Restaurant Schloss Ardeck</strong> am <strong>${formattedDate}</strong> um <strong>${escapeHtml(time)} Uhr</strong> für <strong>${escapeHtml(guests)} ${Number(guests) === 1 ? 'Person' : 'Personen'}</strong> (Code: <strong>${safeCode}</strong>).</p>
+            <p>Zu Ihrem gewünschten Zeitpunkt sind leider bereits alle passenden Tische vergeben, sodass wir Ihre Anfrage diesmal nicht annehmen können.</p>
+            <p>Gerne schauen wir gemeinsam nach einer alternativen Uhrzeit oder einem anderen Tag – rufen Sie uns bei Fragen oder Änderungswünschen gerne direkt unter <strong>0 67 25 - 42 44</strong> an.</p>
+            <p style="margin-top: 18px;">Herzliche Grüße und hoffentlich bis bald<br/><strong>Ihr Team vom Restaurant Schloss Ardeck</strong><br/>Schlossgasse 16 · 55435 Gau-Algesheim</p>
+          </div>
         `,
       });
 
-      sends.push(
-        sendResendEmail({
-          to: RESTAURANT_EMAIL,
-          subject: `Neue Reservierungsanfrage (${safeCode}) · ${formattedDate} um ${safeTime} Uhr`,
-          html: restaurantHtml,
-        })
-      );
-
-      const results = await Promise.all(sends);
-      const firstErr = results.find((r) => r.error)?.error;
-      if (firstErr) {
-        console.error('Resend pending error:', firstErr);
-        return res.status(500).json({ error: firstErr });
+      if (error) {
+        console.error('Resend declined error:', error);
+        return res.status(500).json({ error: error.message });
       }
-      return res.status(200).json({ ok: true });
+      return res.status(200).json({ ok: true, id: data?.id });
     }
 
     return res.status(400).json({ error: 'Ungültiger Benachrichtigungstyp' });
