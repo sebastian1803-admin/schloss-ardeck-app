@@ -4,23 +4,17 @@
 
 import nodemailer from 'nodemailer';
 
-const RESTAURANT_EMAIL = process.env.RESTAURANT_NOTIFY_EMAIL || 'rp.scholl@googlemail.com';
-const SMTP_USER = process.env.SMTP_USER || process.env.GMAIL_USER || RESTAURANT_EMAIL;
-const SMTP_PASS = process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || process.env.EMAIL_APP_PASSWORD;
+const RESTAURANT_EMAIL =
+  process.env.NOTIFY_EMAIL ||
+  process.env.RESTAURANT_NOTIFY_EMAIL ||
+  'rp.scholl@googlemail.com';
+const SMTP_USER = process.env.GMAIL_USER || process.env.SMTP_USER || RESTAURANT_EMAIL;
+const SMTP_PASS =
+  process.env.GMAIL_APP_PASSWORD ||
+  process.env.SMTP_PASS ||
+  process.env.EMAIL_APP_PASSWORD;
 
 function createTransporter() {
-  if (process.env.SMTP_HOST) {
-    return nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: Number(process.env.SMTP_PORT || 587),
-      secure: String(process.env.SMTP_SECURE || '').toLowerCase() === 'true',
-      auth: {
-        user: SMTP_USER,
-        pass: SMTP_PASS,
-      },
-    });
-  }
-
   return nodemailer.createTransport({
     service: 'gmail',
     auth: {
@@ -52,13 +46,13 @@ export default async function handler(req, res) {
 
   if (!SMTP_USER || !SMTP_PASS) {
     return res.status(500).json({
-      error: 'SMTP-/Mail-Zugangsdaten fehlen in den Vercel Environment Variables (SMTP_USER / SMTP_PASS bzw. GMAIL_APP_PASSWORD).',
+      error: 'GMAIL_USER oder GMAIL_APP_PASSWORD fehlt in den Vercel Environment Variables.',
     });
   }
 
   try {
     const transporter = createTransporter();
-    const fromAddress = process.env.MAIL_FROM || `Restaurant Schloss Ardeck <${SMTP_USER}>`;
+    const fromAddress = `Restaurant Schloss Ardeck <${SMTP_USER}>`;
 
     const {
       type,
