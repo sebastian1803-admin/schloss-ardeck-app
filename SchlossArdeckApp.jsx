@@ -822,11 +822,7 @@ export default function SchlossArdeckApp() {
     }
 
     const shouldSendConfirmed = newStatus === 'confirmed' && targetRes && targetRes.guestEmail;
-    const shouldSendDeclined =
-      newStatus === 'cancelled' &&
-      (wasPending || targetRes?.status === 'confirmed') &&
-      targetRes &&
-      targetRes.guestEmail;
+    const shouldSendDeclined = newStatus === 'cancelled' && wasPending && targetRes && targetRes.guestEmail;
 
     if (shouldSendConfirmed || shouldSendDeclined) {
       const mailType = shouldSendConfirmed ? 'confirmed' : 'declined';
