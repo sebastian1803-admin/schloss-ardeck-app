@@ -2746,22 +2746,24 @@ export default function SchlossArdeckApp() {
           defaultDate={adminDate}
           terraceOpen={terraceOpen}
           blockedTables={blockedTables}
+          reservations={reservations}
           onClose={() => setShowWalkInModal(false)}
-          onSave={async (newItem) => {
+          onSave={async (rowsToInsert) => {
+            const list = Array.isArray(rowsToInsert) ? rowsToInsert : [rowsToInsert];
+            if (list.length === 0) return;
             if (isSupabaseConfigured && supabase) {
               const { data, error } = await supabase
                 .from('reservations')
-                .insert([newItem])
-                .select()
-                .single();
-              if (!error && data) {
-                setReservations((prev) => [...prev, mapFromDb(data)]);
+                .insert(list)
+                .select();
+              if (!error && data && data.length > 0) {
+                setReservations((prev) => [...prev, ...data.map(mapFromDb)]);
               }
             } else {
-              setReservations((prev) => [
-                ...prev,
-                mapFromDb({ id: crypto.randomUUID(), ...newItem }),
-              ]);
+              const mapped = list.map((row) =>
+                mapFromDb({ id: crypto.randomUUID(), ...row })
+              );
+              setReservations((prev) => [...prev, ...mapped]);
             }
             setShowWalkInModal(false);
           }}
@@ -2796,37 +2798,202 @@ export default function SchlossArdeckApp() {
   );
 }
 
-function WalkInModal({ defaultDate, terraceOpen, blockedTables, onClose, onSave }) {
+function buildWalkInTableOptions(freeTables, guestCount) {
+  const count = Math.max(1, Number(guestCount) || 1);
+  if (!freeTables || freeTables.length === 0) return [];
+
+  const options = [];
+
+  // 1. Passende Einzeltische (kleinster passender Tisch zuerst)
+  const singles = freeTables
+    .filter((t) => t.seats >= count)
+    .sort((a, b) => a.seats - b.seats || a.number - b.number);
+  for (const t of singles) {
+    options.push({
+      key: `single-${t.number}`,
+      tables: [t],
+      label: `Tisch ${t.number} (${t.seats} Pers.)`,
+    });
+  }
+
+  // 2. Kombi-Regel für 5-8 Personen: zwei freie 4er-Tische kombinieren
+  if (count >= 5 && count <= 8) {
+    const fourTops = freeTables
+      .filter((t) => t.seats === 4)
+      .sort((a, b) => a.number - b.number);
+    for (let i = 0; i + 1 < fourTops.length; i += 2) {
+      const a = fourTops[i];
+      const b = fourTops[i + 1];
+      options.push({
+        key: `pair-${a.number}-${b.number}`,
+        tables: [a, b],
+        label: `Kombi: Tisch ${a.number} + Tisch ${b.number} (${a.seats + b.seats} Pl.)`,
+      });
+    }
+  }
+
+  // 3. Ab 9 Personen (z. B. 10 Personen): automatisch kleinste Kombination aus freien Tischen finden,
+  // die zusammen genug Sitzplätze bietet (z. B. 6er + 4er = 10 Plätze oder 4er + 4er + 4er)
+  if (count >= 9) {
+    const sorted = [...freeTables].sort((a, b) => b.seats - a.seats || a.number - b.number);
+    let bestCombo = null;
+
+    const search = (idx, chosen, sumSeats) => {
+      if (sumSeats >= count) {
+        if (
+          !bestCombo ||
+          chosen.length < bestCombo.length ||
+          (chosen.length === bestCombo.length &&
+            sumSeats < bestCombo.reduce((s, x) => s + x.seats, 0))
+        ) {
+          bestCombo = [...chosen];
+        }
+        return;
+      }
+      if (idx >= sorted.length) return;
+      if (bestCombo && chosen.length >= bestCombo.length) return;
+
+      // Mit aktuellem Tisch versuchen
+      chosen.push(sorted[idx]);
+      search(idx + 1, chosen, sumSeats + sorted[idx].seats);
+      chosen.pop();
+
+      // Ohne aktuellem Tisch versuchen
+      search(idx + 1, chosen, sumSeats);
+    };
+
+    search(0, [], 0);
+    if (bestCombo && bestCombo.length > 0) {
+      const ordered = [...bestCombo].sort((a, b) => a.number - b.number);
+      const totalSeats = ordered.reduce((s, x) => s + x.seats, 0);
+      options.push({
+        key: `group-${ordered.map((x) => x.number).join('-')}`,
+        tables: ordered,
+        label: `Kombi (${ordered.length} Tische): ${ordered
+          .map((x) => `Tisch ${x.number}`)
+          .join(' + ')} (${totalSeats} Pl.)`,
+      });
+    }
+  }
+
+  // Falls kein passender Tisch oder keine Kombi für die Gästezahl gefunden wurde,
+  // trotzdem freie Einzeltische zur manuellen Auswahl anbieten (nie belegte oder gesperrte!)
+  if (options.length === 0) {
+    for (const t of freeTables) {
+      options.push({
+        key: `fallback-${t.number}`,
+        tables: [t],
+        label: `Tisch ${t.number} (${t.seats} Pers.)`,
+      });
+    }
+  }
+
+  return options;
+}
+
+function WalkInModal({
+  defaultDate,
+  terraceOpen,
+  blockedTables,
+  reservations,
+  onClose,
+  onSave,
+}) {
   const [date, setDate] = useState(defaultDate);
   const [time, setTime] = useState('18:30');
   const [guests, setGuests] = useState(2);
   const [area, setArea] = useState('Gastraum');
-  const [tableNumber, setTableNumber] = useState(1);
+  const [selectedOptionKey, setSelectedOptionKey] = useState('');
   const [guestName, setGuestName] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
   const [notes, setNotes] = useState('');
 
-  const blockedSet = useMemo(
-    () => new Set(blockedTables.filter((b) => b.date === date).map((b) => b.tableNumber)),
-    [blockedTables, date]
+  useEffect(() => {
+    if (!terraceOpen && area === 'Terrasse') {
+      setArea('Gastraum');
+    }
+  }, [terraceOpen, area]);
+
+  // Nur wirklich freie Tische (nicht in diesem Bereich/Tag belegt und nicht gesperrt)
+  const freeTables = useMemo(() => {
+    const blockedSet = new Set(
+      blockedTables.filter((b) => b.date === date).map((b) => b.tableNumber)
+    );
+    const activeForDate = reservations.filter(
+      (r) =>
+        r.date === date &&
+        r.status !== 'cancelled' &&
+        r.status !== 'completed' &&
+        doTimesOverlap(r.time, time, date)
+    );
+    const occupiedNumbers = new Set(activeForDate.map((r) => r.tableNumber));
+
+    return TABLES.filter((t) => {
+      if (!terraceOpen && t.area === 'Terrasse') return false;
+      if (t.area !== area) return false;
+      if (blockedSet.has(t.number)) return false;
+      if (occupiedNumbers.has(t.number)) return false;
+      return true;
+    }).sort((a, b) => a.number - b.number);
+  }, [blockedTables, reservations, date, time, area, terraceOpen]);
+
+  const tableOptions = useMemo(
+    () => buildWalkInTableOptions(freeTables, guests),
+    [freeTables, guests]
+  );
+
+  useEffect(() => {
+    if (tableOptions.length === 0) {
+      setSelectedOptionKey('');
+    } else if (!tableOptions.some((opt) => opt.key === selectedOptionKey)) {
+      setSelectedOptionKey(tableOptions[0].key);
+    }
+  }, [tableOptions, selectedOptionKey]);
+
+  const activeOption = useMemo(
+    () => tableOptions.find((opt) => opt.key === selectedOptionKey) || tableOptions[0] || null,
+    [tableOptions, selectedOptionKey]
   );
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!guestName.trim()) return;
-    onSave({
-      booking_code: generateBookingCode(),
-      reservation_date: date,
-      reservation_time: time,
-      guests: Number(guests),
-      area,
-      table_number: Number(tableNumber),
-      guest_name: guestName.trim(),
-      guest_phone: guestPhone.trim() || 'Telefonisch / Vor Ort',
-      guest_email: null,
-      notes: notes.trim() || null,
-      status: 'confirmed',
+    if (!guestName.trim() || !activeOption || activeOption.tables.length === 0) return;
+
+    const bookingCode = generateBookingCode();
+    const chosen = activeOption.tables;
+    const isCombined = chosen.length > 1;
+    const combinedLabel = chosen.map((t) => `Tisch ${t.number}`).join(' + ');
+    const totalGuests = Math.max(1, Number(guests) || 1);
+
+    const rowsToInsert = chosen.map((tbl, idx) => {
+      const splitGuests = isCombined
+        ? idx === 0
+          ? Math.ceil(totalGuests / chosen.length)
+          : Math.floor(totalGuests / chosen.length)
+        : totalGuests;
+
+      const combinedNote = isCombined
+        ? `Kombi-Tisch (${combinedLabel} für ${totalGuests} Pers.)${
+            notes.trim() ? ' · ' + notes.trim() : ''
+          }`
+        : notes.trim() || null;
+
+      return {
+        booking_code: bookingCode,
+        reservation_date: date,
+        reservation_time: time,
+        guests: splitGuests,
+        area,
+        table_number: tbl.number,
+        guest_name: guestName.trim(),
+        guest_phone: guestPhone.trim() || 'Telefonisch / Vor Ort',
+        guest_email: null,
+        notes: combinedNote,
+        status: 'confirmed',
+      };
     });
+
+    onSave(rowsToInsert);
   };
 
   return (
@@ -2887,20 +3054,38 @@ function WalkInModal({ defaultDate, terraceOpen, blockedTables, onClose, onSave 
               </select>
             </div>
             <div>
-              <label className="text-xs font-semibold text-[#646966]">Tisch-Nr.</label>
+              <label className="text-xs font-semibold text-[#646966]">Freier Tisch / Kombi</label>
               <select
-                value={tableNumber}
-                onChange={(e) => setTableNumber(e.target.value)}
-                className="w-full px-2 py-2 rounded-xl border border-[#E2DFD7] text-base bg-white"
+                value={activeOption ? activeOption.key : ''}
+                onChange={(e) => setSelectedOptionKey(e.target.value)}
+                disabled={tableOptions.length === 0}
+                className="w-full px-2 py-2 rounded-xl border border-[#E2DFD7] text-sm bg-white disabled:bg-stone-100"
               >
-                {TABLES.filter((t) => terraceOpen || t.area === 'Gastraum').map((t) => (
-                  <option key={t.id} value={t.number}>
-                    Tisch {t.number} ({t.seats}P){blockedSet.has(t.number) ? ' · gesperrt' : ''}
-                  </option>
-                ))}
+                {tableOptions.length === 0 ? (
+                  <option value="">Kein Tisch frei</option>
+                ) : (
+                  tableOptions.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
           </div>
+
+          {activeOption && activeOption.tables.length > 1 && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950">
+              Automatische Tischkombination für {guests} Personen:{' '}
+              <strong>{activeOption.tables.map((t) => `Tisch ${t.number}`).join(' + ')}</strong>
+            </div>
+          )}
+
+          {tableOptions.length === 0 && (
+            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900">
+              Für {date.split('-').reverse().join('.')} um {time} Uhr sind im Bereich {area} keine freien Tische mehr verfügbar.
+            </div>
+          )}
 
           <input
             type="text"
@@ -2927,7 +3112,8 @@ function WalkInModal({ defaultDate, terraceOpen, blockedTables, onClose, onSave 
 
           <button
             type="submit"
-            className="w-full py-3 rounded-xl bg-[#1E2D24] text-white font-semibold hover:bg-[#293D31]"
+            disabled={!activeOption || activeOption.tables.length === 0}
+            className="w-full py-3 rounded-xl bg-[#1E2D24] text-white font-semibold hover:bg-[#293D31] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Eintragen
           </button>
