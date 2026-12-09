@@ -31,6 +31,8 @@ import {
   Trash2,
   BarChart3,
   Download,
+  FileText,
+  Printer,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -312,6 +314,7 @@ export default function SchlossArdeckApp() {
   const [areaFilter, setAreaFilter] = useState('Alle');
   const [searchQuery, setSearchQuery] = useState('');
   const [showWalkInModal, setShowWalkInModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
   const [pendingDeleteReservation, setPendingDeleteReservation] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
 
@@ -1975,6 +1978,14 @@ export default function SchlossArdeckApp() {
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
+                onClick={() => setShowExportModal(true)}
+                className="px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] text-[#1E2D24] border border-[#C5A059] text-sm font-semibold hover:bg-[#F3EFE6] flex items-center gap-1.5 transition"
+              >
+                <FileText className="w-4 h-4 text-[#C5A059]" />
+                Übersicht ziehen
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setVacationStart(adminDate);
                   setVacationEnd(addDaysISO(adminDate, 6));
@@ -2764,6 +2775,15 @@ export default function SchlossArdeckApp() {
         </div>
       )}
 
+      {/* Reservierungsübersicht / Export Modal */}
+      {showExportModal && (
+        <ReservationOverviewExportModal
+          selectedDate={adminDate}
+          reservations={reservations}
+          onClose={() => setShowExportModal(false)}
+        />
+      )}
+
       {/* Walk-In / Phone Reservation Modal */}
       {showWalkInModal && (
         <WalkInModal
@@ -3142,6 +3162,417 @@ function WalkInModal({
             Eintragen
           </button>
         </form>
+      </div>
+    </div>
+  );
+}
+
+
+function ReservationOverviewExportModal({ selectedDate, reservations, onClose }) {
+  const [scope, setScope] = useState('day'); // 'day' | 'all' | 'upcoming'
+  const [targetDate, setTargetDate] = useState(selectedDate);
+  const [includeCancelled, setIncludeCancelled] = useState(false);
+
+  const todayIso = useMemo(() => formatDateISO(new Date()), []);
+
+  const statusLabels = {
+    pending: 'Offen (Pending)',
+    confirmed: 'Bestätigt',
+    seated: 'Eingetroffen',
+    completed: 'Abgeschlossen',
+    cancelled: 'Storniert',
+  };
+
+  const filteredReservations = useMemo(() => {
+    return reservations
+      .filter((r) => {
+        if (!includeCancelled && r.status === 'cancelled') return false;
+        if (scope === 'day') return r.date === targetDate;
+        if (scope === 'upcoming') return r.date >= todayIso;
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          timeToMinutes(a.time) - timeToMinutes(b.time) ||
+          a.tableNumber - b.tableNumber
+      );
+  }, [reservations, scope, targetDate, includeCancelled, todayIso]);
+
+  const groupedByDate = useMemo(() => {
+    const map = new Map();
+    for (const r of filteredReservations) {
+      if (!map.has(r.date)) {
+        map.set(r.date, []);
+      }
+      map.get(r.date).push(r);
+    }
+    return Array.from(map.entries()).map(([date, items]) => {
+      const activeItems = items.filter((i) => i.status !== 'cancelled');
+      return {
+        date,
+        items,
+        activeCount: activeItems.length,
+        activeGuests: activeItems.reduce((sum, i) => sum + Number(i.guests || 0), 0),
+      };
+    });
+  }, [filteredReservations]);
+
+  const totals = useMemo(() => {
+    const active = filteredReservations.filter((r) => r.status !== 'cancelled');
+    return {
+      totalBookings: active.length,
+      totalGuests: active.reduce((sum, r) => sum + Number(r.guests || 0), 0),
+      daysCount: groupedByDate.length,
+    };
+  }, [filteredReservations, groupedByDate]);
+
+  const scopeTitle = useMemo(() => {
+    if (scope === 'day') {
+      return `Tagesübersicht für den ${formatDateGerman(targetDate)}`;
+    }
+    if (scope === 'upcoming') {
+      return `Zusammenfassung aller kommenden Tage (ab ${formatDateGerman(todayIso)})`;
+    }
+    return 'Gesamtzusammenfassung aller Tage';
+  }, [scope, targetDate, todayIso]);
+
+  const handleDownloadCsv = () => {
+    const headers = [
+      'Datum',
+      'Uhrzeit',
+      'Tisch',
+      'Bereich',
+      'Gast',
+      'Personen',
+      'Telefon',
+      'E-Mail',
+      'Code',
+      'Status',
+      'Notiz',
+    ];
+    const rows = filteredReservations.map((r) => [
+      formatDateGerman(r.date),
+      r.time,
+      `Tisch ${r.tableNumber}`,
+      r.area,
+      r.guestName,
+      r.guests,
+      r.guestPhone,
+      r.guestEmail || '',
+      r.bookingCode,
+      statusLabels[r.status] || r.status,
+      r.notes || '',
+    ]);
+
+    const summaryFooter = [
+      [],
+      ['Zusammenfassung', scopeTitle],
+      ['Tage', totals.daysCount],
+      ['Aktive Reservierungen', totals.totalBookings],
+      ['Gäste gesamt', totals.totalGuests],
+    ];
+
+    const csvContent =
+      '\uFEFF' +
+      [headers, ...rows, ...summaryFooter]
+        .map((row) => row.map(escapeCsvCell).join(';'))
+        .join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const fileSlug =
+      scope === 'day'
+        ? `tag-${targetDate}`
+        : scope === 'upcoming'
+        ? `kommende-tage-ab-${todayIso}`
+        : 'alle-tage';
+    link.href = url;
+    link.setAttribute('download', `schloss-ardeck-reservierungen-${fileSlug}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePrintPdf = () => {
+    const printWin = window.open('', '_blank', 'width=1024,height=768');
+    if (!printWin) return;
+
+    const escapeHtml = (str) =>
+      String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const sectionsHtml =
+      groupedByDate.length === 0
+        ? '<p style="padding:20px;color:#666;">Keine Reservierungen für die gewählte Auswahl vorhanden.</p>'
+        : groupedByDate
+            .map(
+              (group) => `
+              <div class="day-block">
+                <div class="day-header">
+                  <span><strong>${escapeHtml(formatDateGerman(group.date))}</strong></span>
+                  <span>${group.activeCount} ${
+                group.activeCount === 1 ? 'Reservierung' : 'Reservierungen'
+              } · <strong>${group.activeGuests} Gäste</strong></span>
+                </div>
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:28px;">✓</th>
+                      <th style="width:65px;">Uhrzeit</th>
+                      <th style="width:115px;">Tisch</th>
+                      <th>Gast</th>
+                      <th style="width:55px;">Pers.</th>
+                      <th style="width:130px;">Telefon</th>
+                      <th style="width:105px;">Status</th>
+                      <th>Notiz</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${group.items
+                      .map(
+                        (r) => `
+                      <tr class="${r.status === 'cancelled' ? 'cancelled' : ''}">
+                        <td style="text-align:center;">☐</td>
+                        <td><strong>${escapeHtml(r.time)}</strong></td>
+                        <td>Tisch ${escapeHtml(r.tableNumber)} (${escapeHtml(r.area)})</td>
+                        <td><strong>${escapeHtml(r.guestName)}</strong> <span class="code">${escapeHtml(
+                          r.bookingCode
+                        )}</span></td>
+                        <td><strong>${escapeHtml(r.guests)}</strong></td>
+                        <td>${escapeHtml(r.guestPhone)}</td>
+                        <td>${escapeHtml(statusLabels[r.status] || r.status)}</td>
+                        <td>${escapeHtml(r.notes || '–')}</td>
+                      </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            )
+            .join('');
+
+    printWin.document.write(`<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <title>Restaurant Schloss Ardeck – ${escapeHtml(scopeTitle)}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1C1E1D; margin: 24px; font-size: 12px; }
+    .top { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #1E2D24; padding-bottom: 10px; margin-bottom: 16px; }
+    .brand { font-family: Georgia, serif; font-size: 20px; font-weight: bold; color: #1E2D24; }
+    .subtitle { font-size: 13px; color: #555; margin-top: 2px; }
+    .summary { background: #F7F6F2; border: 1px solid #D8D4C8; border-radius: 8px; padding: 10px 14px; margin-bottom: 18px; display: flex; gap: 24px; font-size: 13px; }
+    .day-block { margin-bottom: 20px; break-inside: avoid; }
+    .day-header { background: #1E2D24; color: #fff; padding: 7px 12px; border-radius: 6px 6px 0 0; display: flex; justify-content: space-between; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #DCD8CE; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #EFECE4; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+    tr.cancelled td { text-decoration: line-through; color: #888; background: #FFF5F5; }
+    .code { font-family: monospace; font-size: 10px; color: #666; }
+    @media print { body { margin: 12mm; } }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <div class="brand">Restaurant Schloss Ardeck</div>
+      <div class="subtitle">${escapeHtml(scopeTitle)}</div>
+    </div>
+    <div style="text-align:right;font-size:11px;color:#666;">
+      Erstellt am ${escapeHtml(formatDateGerman(todayIso))}
+    </div>
+  </div>
+  <div class="summary">
+    <div><strong>Tage:</strong> ${totals.daysCount}</div>
+    <div><strong>Aktive Reservierungen:</strong> ${totals.totalBookings}</div>
+    <div><strong>Gäste gesamt:</strong> ${totals.totalGuests}</div>
+  </div>
+  ${sectionsHtml}
+  <script>window.onload = function() { window.print(); };</script>
+</body>
+</html>`);
+    printWin.document.close();
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-5 shadow-xl border border-[#E2DFD7] max-h-[90vh] flex flex-col">
+        <div className="flex items-center justify-between shrink-0">
+          <div>
+            <h3 className="font-serif text-xl font-bold text-[#1E2D24]">
+              Reservierungsübersicht ziehen
+            </h3>
+            <p className="text-xs text-[#646966] mt-0.5">
+              Wählen Sie einen einzelnen Tag oder eine Zusammenfassung über mehrere / alle Tage.
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="text-[#646966] hover:text-black">
+            <XCircle className="w-6 h-6" />
+          </button>
+        </div>
+
+        {/* Auswahl Zeitraum */}
+        <div className="space-y-3 shrink-0">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setScope('day')}
+              className={`p-3 rounded-xl border text-left transition ${
+                scope === 'day'
+                  ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                  : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+              }`}
+            >
+              <span className="text-sm font-bold block">Bestimmter Tag</span>
+              <span className={`text-[11px] ${scope === 'day' ? 'text-[#D6D3C9]' : 'text-[#646966]'}`}>
+                Service-Liste für 1 Datum
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScope('upcoming')}
+              className={`p-3 rounded-xl border text-left transition ${
+                scope === 'upcoming'
+                  ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                  : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+              }`}
+            >
+              <span className="text-sm font-bold block">Ab heute (Kommende)</span>
+              <span className={`text-[11px] ${scope === 'upcoming' ? 'text-[#D6D3C9]' : 'text-[#646966]'}`}>
+                Alle anstehenden Tage
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScope('all')}
+              className={`p-3 rounded-xl border text-left transition ${
+                scope === 'all'
+                  ? 'bg-[#1E2D24] text-white border-[#1E2D24]'
+                  : 'bg-[#FAF9F6] text-[#1C1E1D] border-[#E2DFD7] hover:border-[#C5A059]'
+              }`}
+            >
+              <span className="text-sm font-bold block">Alle Tage gesamt</span>
+              <span className={`text-[11px] ${scope === 'all' ? 'text-[#D6D3C9]' : 'text-[#646966]'}`}>
+                Komplette Zusammenfassung
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FAF9F6] p-3 rounded-xl border border-[#E2DFD7]">
+            {scope === 'day' ? (
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-semibold text-[#646966]">Datum:</label>
+                <input
+                  type="date"
+                  value={targetDate}
+                  onChange={(e) => setTargetDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-[#E2DFD7] bg-white text-sm font-semibold text-[#1E2D24]"
+                />
+              </div>
+            ) : (
+              <span className="text-xs font-semibold text-[#1E2D24]">{scopeTitle}</span>
+            )}
+
+            <label className="flex items-center gap-2 text-xs text-[#646966] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeCancelled}
+                onChange={(e) => setIncludeCancelled(e.target.checked)}
+                className="accent-[#1E2D24] rounded"
+              />
+              Stornierte mit anzeigen
+            </label>
+          </div>
+        </div>
+
+        {/* Kompakte Live-Vorschau */}
+        <div className="bg-[#F7F6F2] rounded-xl border border-[#E2DFD7] p-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div>
+            <p className="text-xs uppercase tracking-wider text-[#646966] font-semibold">
+              Vorschau-Ergebnis
+            </p>
+            <p className="text-sm font-bold text-[#1E2D24] mt-0.5">
+              {totals.totalBookings} {totals.totalBookings === 1 ? 'Reservierung' : 'Reservierungen'} ·{' '}
+              {totals.totalGuests} {totals.totalGuests === 1 ? 'Gast' : 'Gäste'} ({totals.daysCount}{' '}
+              {totals.daysCount === 1 ? 'Tag' : 'Tage'})
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePrintPdf}
+              disabled={filteredReservations.length === 0}
+              className="px-4 py-2.5 rounded-xl bg-[#1E2D24] text-white text-xs sm:text-sm font-semibold hover:bg-[#293D31] disabled:opacity-50 flex items-center gap-1.5 transition"
+            >
+              <Printer className="w-4 h-4 text-[#C5A059]" />
+              Drucken / PDF
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadCsv}
+              disabled={filteredReservations.length === 0}
+              className="px-4 py-2.5 rounded-xl bg-[#C5A059] text-[#1E2D24] text-xs sm:text-sm font-bold hover:bg-[#b58f48] disabled:opacity-50 flex items-center gap-1.5 transition"
+            >
+              <Download className="w-4 h-4" />
+              CSV / Excel
+            </button>
+          </div>
+        </div>
+
+        {/* Tagesweise Zusammenfassung in der Vorschau */}
+        <div className="overflow-y-auto flex-1 space-y-3 pr-1">
+          {groupedByDate.length === 0 ? (
+            <div className="text-center py-8 text-sm text-[#646966]">
+              Für diese Auswahl sind keine Reservierungen vorhanden.
+            </div>
+          ) : (
+            groupedByDate.map((group) => (
+              <div
+                key={group.date}
+                className="rounded-xl border border-[#E2DFD7] overflow-hidden bg-white"
+              >
+                <div className="bg-[#1E2D24] text-white px-3.5 py-2 text-xs flex items-center justify-between">
+                  <span className="font-bold">{formatDateGerman(group.date)}</span>
+                  <span className="text-[#C5A059] font-semibold">
+                    {group.activeCount} {group.activeCount === 1 ? 'Buchung' : 'Buchungen'} ·{' '}
+                    {group.activeGuests} Gäste
+                  </span>
+                </div>
+                <div className="divide-y divide-[#EAE7DF]">
+                  {group.items.map((r) => (
+                    <div
+                      key={r.id}
+                      className={`px-3.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                        r.status === 'cancelled' ? 'line-through text-stone-400 bg-rose-50/40' : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-bold text-[#1E2D24]">{r.time}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#EFECE4] text-[#1E2D24] font-semibold">
+                          Tisch {r.tableNumber}
+                        </span>
+                        <span className="font-medium truncate">{r.guestName}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[#646966]">
+                        <span className="font-semibold text-[#1C1E1D]">{r.guests} Pers.</span>
+                        <span>· {statusLabels[r.status] || r.status}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
       </div>
     </div>
   );
