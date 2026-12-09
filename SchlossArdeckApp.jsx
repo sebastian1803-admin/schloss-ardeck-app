@@ -1874,14 +1874,24 @@ export default function SchlossArdeckApp() {
                       </p>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleStatusChange(pendingRes.id, 'confirmed')}
-                      className="px-3 py-2 rounded-xl bg-[#C5A059] text-[#1E2D24] text-xs font-bold hover:bg-[#b58f48] flex items-center gap-1 shrink-0 transition"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Bestätigen
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStatusChange(pendingRes.id, 'confirmed')}
+                        className="px-3 py-2 rounded-xl bg-[#C5A059] text-[#1E2D24] text-xs font-bold hover:bg-[#b58f48] flex items-center gap-1 transition"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Bestätigen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStatusChange(pendingRes.id, 'cancelled')}
+                        className="px-3 py-2 rounded-xl bg-white border border-rose-300 text-rose-700 text-xs font-bold hover:bg-rose-50 flex items-center gap-1 transition"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Absagen
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2522,57 +2532,71 @@ export default function SchlossArdeckApp() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {res.status === 'pending' && (
-                              <button
-                                onClick={() => handleStatusChange(res.id, 'confirmed')}
-                                className="px-3 py-2 rounded-xl bg-[#C5A059] text-[#1E2D24] text-xs font-bold hover:bg-[#b58f48] flex items-center gap-1"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                Bestätigen
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(res.id, 'confirmed')}
+                                  className="px-3 py-2 rounded-xl bg-[#C5A059] text-[#1E2D24] text-xs font-bold hover:bg-[#b58f48] flex items-center gap-1"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Bestätigen
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(res.id, 'cancelled')}
+                                  className="px-3 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 flex items-center gap-1"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  Absagen
+                                </button>
+                              </>
                             )}
                             {res.status === 'confirmed' && (
-                              <button
-                                onClick={() => handleStatusChange(res.id, 'seated')}
-                                className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1"
-                              >
-                                <UserCheck className="w-3.5 h-3.5" />
-                                Eingetroffen
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(res.id, 'seated')}
+                                  className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  Eingetroffen
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(res.id, 'cancelled')}
+                                  className="px-3 py-2 rounded-xl bg-white border border-rose-300 text-rose-700 text-xs font-semibold hover:bg-rose-50 flex items-center gap-1"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  Stornieren
+                                </button>
+                              </>
                             )}
                             {res.status === 'seated' && (
                               <button
+                                type="button"
                                 onClick={() => handleStatusChange(res.id, 'completed')}
                                 className="px-3 py-2 rounded-xl bg-[#1E2D24] text-white text-xs font-semibold"
                               >
                                 Tisch frei geben
                               </button>
                             )}
-                            {!isCancelled && !isCompleted && (
-                              <button
-                                onClick={() => handleStatusChange(res.id, 'cancelled')}
-                                title="Stornieren"
-                                className="p-2 rounded-xl bg-white border border-[#E2DFD7] text-rose-700 hover:bg-rose-50"
-                              >
-                                <XCircle className="w-4 h-4" />
-                              </button>
-                            )}
-                            {(isCancelled || isCompleted) && (
-                              <button
-                                type="button"
-                                onClick={() => setPendingDeleteReservation(res)}
-                                title="Endgültig aus Liste löschen"
-                                className={`px-2.5 py-2 rounded-xl bg-white border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
-                                  isCancelled
-                                    ? 'border-rose-300 text-rose-700 hover:bg-rose-100'
-                                    : 'border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                                }`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                Löschen
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteReservation(res)}
+                              title="Endgültig aus Liste löschen"
+                              className={`px-2.5 py-2 rounded-xl bg-white border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                                isCancelled
+                                  ? 'border-rose-300 text-rose-700 hover:bg-rose-100'
+                                  : isCompleted
+                                  ? 'border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                                  : 'border-[#E2DFD7] text-[#646966] hover:border-rose-300 hover:text-rose-700 hover:bg-rose-50'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Löschen
+                            </button>
                           </div>
                         </div>
                       </div>
